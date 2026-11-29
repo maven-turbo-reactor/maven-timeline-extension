@@ -322,17 +322,22 @@ function buildGantt(){
   // module in between, so a module is framed as a set of "islands": runs of its goals (and <prepare>)
   // that follow each other on a lane with no goal of another module in between.
   let frameKey=null;
+  const islandCache=new Map();
   function moduleIslands(module){
+    if(islandCache.has(module))return islandCache.get(module);
+    const mine=goals.filter(d=>d.module===module).sort((a,b)=>a.start-b.start||a.end-b.end);
     const islands=[];
-    for(let lane=0;lane<N_THREADS;lane++){
-      const laneGoals=goals.filter(d=>d.thread===lane).sort((a,b)=>a.start-b.start||a.end-b.end);
-      let cur=null;
-      for(const d of laneGoals){
-        if(d.module!==module){cur=null;continue;}
-        if(!cur){cur={thread:lane,start:d.start,end:d.end};islands.push(cur);}
-        else{cur.end=Math.max(cur.end,d.end);}
-      }
+    let cur=null, prev=null;
+    for(const d of mine){
+      // the island goes on while the module stays on the same thread (a module is built by one thread at a time,
+      // so a switch to another thread ends the island) and no goal of another module got between on that lane
+      const cont=cur&&prev.thread===d.thread&&
+        !goals.some(o=>o.thread===d.thread&&o.module!==module&&o.end>cur.end&&o.start<d.start);
+      if(cont){cur.end=Math.max(cur.end,d.end);}
+      else{cur={thread:d.thread,start:d.start,end:d.end};islands.push(cur);}
+      prev=d;
     }
+    islandCache.set(module,islands);
     return islands;
   }
   function drawFrame(){
