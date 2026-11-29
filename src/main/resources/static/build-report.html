@@ -41,9 +41,9 @@
   .lane-label { fill: var(--muted); font-size: 11px; }
   .task rect { rx: 2; cursor: pointer; }
   .task rect:hover { stroke: #1f2933; stroke-width: 1.5; }
-  /* outline framing every goal of the hovered goal's module (incl. <prepare>) */
+  /* outlines of the islands (consecutive goals on a lane) of the hovered goal's module (incl. <prepare>) */
   .module-frame { fill: rgba(31,41,51,.05); stroke: #1f2933; stroke-width: 1.5;
-    pointer-events: none; opacity: 0; }
+    pointer-events: none; }
   .task text { font-size: 10px; fill: #fff; pointer-events: none; }
   .crosshair { stroke: var(--crosshair); stroke-width: 1; stroke-dasharray: 3 2; pointer-events: none; opacity: 0; }
   .zoom-overlay { fill: none; pointer-events: all; cursor: crosshair; }
@@ -287,7 +287,7 @@ function buildGantt(){
   const bars=g.append("g").attr("clip-path","url(#clipG)");
   // outline drawn around every goal of the hovered goal's module; sits above the
   // bars so its stroke reads clearly, below the crosshair/overlay so it never eats events
-  const frame=g.append("rect").attr("class","module-frame");
+  const frame=g.append("g").attr("class","module-frames");
   const defs=svg.append("defs");
   defs.append("clipPath").attr("id","clipG")
     .append("rect").attr("width",innerW).attr("height",innerH);
@@ -316,19 +316,34 @@ function buildGantt(){
   const crosshair=g.append("line").attr("class","crosshair").attr("y1",0).attr("y2",innerH);
   g.append("rect").attr("class","zoom-overlay").attr("width",innerW).attr("height",innerH);
 
-  // module currently framed (set by hover); {module,thread} or null. kept as state so the
-  // frame follows zoom/pan re-renders, mirroring the crosshair/tip behavior.
+  // module currently framed (set by hover) or null. kept as state so the frames follow zoom/pan
+  // re-renders, mirroring the crosshair/tip behavior.
+  // A module may run on several threads (Maven 4 concurrent builder) and a thread may switch to another
+  // module in between, so a module is framed as a set of "islands": runs of its goals (and <prepare>)
+  // that follow each other on a lane with no goal of another module in between.
   let frameKey=null;
+  function moduleIslands(module){
+    const islands=[];
+    for(let lane=0;lane<N_THREADS;lane++){
+      const laneGoals=goals.filter(d=>d.thread===lane).sort((a,b)=>a.start-b.start||a.end-b.end);
+      let cur=null;
+      for(const d of laneGoals){
+        if(d.module!==module){cur=null;continue;}
+        if(!cur){cur={thread:lane,start:d.start,end:d.end};islands.push(cur);}
+        else{cur.end=Math.max(cur.end,d.end);}
+      }
+    }
+    return islands;
+  }
   function drawFrame(){
-    if(!frameKey){frame.style("opacity",0);return;}
-    const gs=goals.filter(d=>d.module===frameKey.module&&d.thread===frameKey.thread);
-    if(!gs.length){frame.style("opacity",0);return;}
-    const s=d3.min(gs,d=>d.start), e=d3.max(gs,d=>d.end);
-    const x0=Math.max(0,xz(s)), x1=Math.min(innerW,xz(e));
-    if(x1<=0||x0>=innerW){frame.style("opacity",0);return;}
-    frame.attr("x",x0).attr("y",frameKey.thread*(LANE_H+GAP)-1)
-      .attr("width",Math.max(1,x1-x0)).attr("height",LANE_H+2)
-      .attr("rx",3).style("opacity",1);
+    const islands=frameKey?moduleIslands(frameKey.module).filter(i=>xz(i.end)>0&&xz(i.start)<innerW):[];
+    const sel=frame.selectAll("rect").data(islands);
+    sel.exit().remove();
+    sel.enter().append("rect").attr("class","module-frame").attr("rx",3).merge(sel)
+      .attr("x",i=>Math.max(0,xz(i.start)))
+      .attr("y",i=>i.thread*(LANE_H+GAP)-1)
+      .attr("width",i=>Math.max(1,Math.min(innerW,xz(i.end))-Math.max(0,xz(i.start))))
+      .attr("height",LANE_H+2);
   }
 
   function draw(){
@@ -379,8 +394,8 @@ function buildGantt(){
           // hit-test against, so fall back to pixel proximity of their marker
           ??goals.find(d=>d.thread===lane&&d.start===d.end&&Math.abs(xz(d.start)-px)<=5))
         :null;
-      const key=hit?{module:hit.module,thread:hit.thread}:null;
-      if((key&&key.module)!==(frameKey&&frameKey.module)||(key&&key.thread)!==(frameKey&&frameKey.thread)){
+      const key=hit?{module:hit.module}:null;
+      if((key&&key.module)!==(frameKey&&frameKey.module)){
         frameKey=key; drawFrame();
       }
       if(hit) showTip(
@@ -638,7 +653,7 @@ function ingest(data){
   // flatten modules into the per-goal atoms the timeline renders
   goals = [];
   tasks.forEach(t=>(t.goals||[]).forEach((g,i)=>{
-    goals.push({uid:t.module+"#"+i, module:t.module, thread:t.thread,
+    goals.push({uid:t.module+"@"+t.thread+"#"+i, module:t.module, thread:t.thread,
       goal:g.name, type:g.type, phase:g.phase, start:g.start, end:g.end,
       prepareDur:g.prepareDur, execDur:g.execDur, failed:!!g.failed});
   }));
@@ -648,7 +663,7 @@ function ingest(data){
   T1 = meta.duration;
   totalGoals = meta.totalGoals ?? goals.length;
   x.domain([T0,T1]);
-  d3.select("#headline").text(`${totalGoals} goals executed in ${tasks.length} modules in ${fmtTime(T1)} (${fmtTime(meta.serialDuration)} serial)`);
+  d3.select("#headline").text(`${totalGoals} goals executed in ${meta.modules ?? new Set(tasks.map(t=>t.module)).size} modules in ${fmtTime(T1)} (${fmtTime(meta.serialDuration)} serial)`);
   // a failed goal is the headline of the build it belongs to: name it right in the header,
   // the timeline itself only shows where it happened
   const failed=goals.filter(d=>d.failed);

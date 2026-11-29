@@ -8,6 +8,8 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Function;
 import java.util.stream.Collectors;
@@ -36,6 +38,7 @@ public class TimelineHelper {
     private AtomicInteger workerThreadCounter;
     private ThreadLocal<Integer> currentWorkerThreadId;
     private Map<Integer, Map<GroupArtifactId, ModuleData>> threadModules;
+    private Map<GroupArtifactId, ProjectData> projects;
     private MetricsCollector metricsCollector;
 
     @Inject
@@ -43,19 +46,39 @@ public class TimelineHelper {
         this.resolverIoStats = resolverIoStats;
     }
 
+    /**
+     * Goals of a single module executed on a single worker thread. With the Maven 3 reactor builders (and the Maven 4
+     * multithreaded one) a module is built by one thread, so there is exactly one such entry per module. The Maven 4
+     * concurrent builder may run the steps of a module (setup, any phase, teardown) on arbitrary pool threads, so
+     * a module can have several entries, one per thread it ran goals on.
+     */
     private static class ModuleData {
 
         private final List<CompleteGoal> completeGoals = new ArrayList<>();
 
-        private final long startedNanosProject;
-
         @Nullable
         private StartedGoal startedGoal;
+    }
 
-        private long finishedNanosProject;
+    /**
+     * Thread independent lifecycle of a module.
+     */
+    private static class ProjectData {
 
-        private ModuleData(long startedNanosProject) {
-            this.startedNanosProject = startedNanosProject;
+        private final long startedNanos;
+
+        private final int startedThreadId;
+
+        /**
+         * Set by the thread that adds the synthetic {@link #PREPARE_GOAL}.
+         */
+        private final AtomicBoolean prepareAdded = new AtomicBoolean();
+
+        private volatile long finishedNanos;
+
+        private ProjectData(long startedNanos, int startedThreadId) {
+            this.startedNanos = startedNanos;
+            this.startedThreadId = startedThreadId;
         }
     }
 
@@ -115,6 +138,7 @@ public class TimelineHelper {
         // start with 0
         currentWorkerThreadId = ThreadLocal.withInitial(workerThreadCounter::getAndIncrement);
         threadModules = Collections.synchronizedMap(new LinkedHashMap<>());
+        projects = new ConcurrentHashMap<>();
         if (dockerContainersCollector != null) {
             dockerContainersCollector.start();
         }
@@ -124,7 +148,10 @@ public class TimelineHelper {
 
     void beforeProjectExecution(ProjectExecutionEvent event) {
         metricsCollector.incActiveTasks();
-        // initializes ModuleData.startedProject
+        // initializes the project start time
+        getProjectData(event.getProject());
+        // the project may be built by several threads (Maven 4 concurrent builder), so the entry of this one
+        // is only a placeholder, it is dropped in complete() if the thread did not execute any goal of the project
         getModuleData(event.getProject());
     }
 
@@ -136,10 +163,15 @@ public class TimelineHelper {
     void onMojoStarted(ExecutionEvent executionEvent) {
         // called before beforeMojoExecution(MojoExecutionEvent)
         ModuleData moduleData = getModuleData(executionEvent.getProject());
-        if (moduleData.completeGoals.isEmpty()) {
+        ProjectData projectData = getProjectData(executionEvent.getProject());
+        // The span between the project start and its first goal. With the Maven 4 concurrent builder the first goal
+        // can be executed by another thread than the one that started the project; the span does not occupy any
+        // thread then (it is a time of waiting in the queue), so it is not shown to keep the thread lanes exclusive.
+        if (projectData.prepareAdded.compareAndSet(false, true)
+            && projectData.startedThreadId == currentWorkerThreadId.get()) {
             moduleData.completeGoals.add(new CompleteGoal(
                 PREPARE_GOAL, PREPARE_GOAL, null,
-                moduleData.startedNanosProject, moduleData.startedNanosProject, System.nanoTime(), true));
+                projectData.startedNanos, projectData.startedNanos, System.nanoTime(), true));
         }
         moduleData.startedGoal = new StartedGoal(System.nanoTime());
     }
@@ -235,8 +267,11 @@ public class TimelineHelper {
 
     void onCompleteProject(ProjectExecutionEvent event, boolean success) {
         metricsCollector.decActiveTasks();
-        ModuleData moduleData = getModuleData(event.getProject());
-        moduleData.finishedNanosProject = System.nanoTime();
+        getProjectData(event.getProject()).finishedNanos = System.nanoTime();
+    }
+
+    private ProjectData getProjectData(MavenProject project) {
+        return projects.computeIfAbsent(groupArtifactId(project), $ -> new ProjectData(System.nanoTime(), currentWorkerThreadId.get()));
     }
 
     private ModuleData getModuleData(MavenProject project) {
@@ -244,7 +279,7 @@ public class TimelineHelper {
             $ -> Collections.synchronizedMap(new LinkedHashMap<>()));
         GroupArtifactId groupArtifactId = groupArtifactId(project);
         // there should be no contention on moduleData as reactor builds them in a single thread
-        return modules.computeIfAbsent(groupArtifactId, $ -> new ModuleData(System.nanoTime()));
+        return modules.computeIfAbsent(groupArtifactId, $ -> new ModuleData());
     }
 
     private BigDecimal fromStartSec(long timeNanos) {
@@ -259,6 +294,25 @@ public class TimelineHelper {
         int totalGoals = 0;
         Duration totalSerialTime = Duration.ZERO;
         Set<String> duplicateArtifactIds = getDuplicateArtifactIds(session);
+        // modules having no goals at all (are still shown, on the thread which started them)
+        Set<GroupArtifactId> singleEntryProjects = new java.util.HashSet<>();
+        Set<GroupArtifactId> projectsWithGoals = new java.util.HashSet<>();
+        synchronized (threadModules) {
+            for (Map<GroupArtifactId, ModuleData> modules : threadModules.values()) {
+                for (Map.Entry<GroupArtifactId, ModuleData> e : modules.entrySet()) {
+                    if (!e.getValue().completeGoals.isEmpty()) {
+                        projectsWithGoals.add(e.getKey());
+                    }
+                }
+            }
+            for (Map<GroupArtifactId, ModuleData> modules : threadModules.values()) {
+                for (GroupArtifactId id : modules.keySet()) {
+                    if (!projectsWithGoals.contains(id)) {
+                        singleEntryProjects.add(id);
+                    }
+                }
+            }
+        }
         for (Map.Entry<Integer, Map<GroupArtifactId, ModuleData>> entry : threadModules.entrySet()) {
             int threadId = entry.getKey();
             for (Map.Entry<GroupArtifactId, ModuleData> moduleDataEntry : entry.getValue().entrySet()) {
@@ -284,11 +338,27 @@ public class TimelineHelper {
                 }
                 String moduleName = duplicateArtifactIds.contains(groupArtifactId.artifactId()) ?
                     groupArtifactId.toString() : groupArtifactId.artifactId();
+                ProjectData projectData = projects.get(groupArtifactId);
+                long startedNanos = projectData == null ? startNanos : projectData.startedNanos;
+                long finishedModuleNanos = projectData == null || projectData.finishedNanos == 0L ?
+                    finishedNanos : projectData.finishedNanos;
+                if (!moduleData.completeGoals.isEmpty()) {
+                    // the module can be built by several threads, so the task bounds the goals of this thread
+                    startedNanos = Long.MAX_VALUE;
+                    finishedModuleNanos = Long.MIN_VALUE;
+                    for (CompleteGoal completeGoal : moduleData.completeGoals) {
+                        startedNanos = Math.min(startedNanos, completeGoal.startedNanos);
+                        finishedModuleNanos = Math.max(finishedModuleNanos, completeGoal.finishedNanos);
+                    }
+                } else if (!singleEntryProjects.contains(groupArtifactId)) {
+                    // placeholder of a thread that did not execute goals of this module
+                    continue;
+                }
                 tasks.add(new BuildData.Task(
                     moduleName,
                     threadId,
-                    fromStartSec(moduleData.startedNanosProject), fromStartSec(moduleData.finishedNanosProject),
-                    TimeFormatUtils.nanosToSeconds(moduleData.finishedNanosProject - moduleData.startedNanosProject),
+                    fromStartSec(startedNanos), fromStartSec(finishedModuleNanos),
+                    TimeFormatUtils.nanosToSeconds(finishedModuleNanos - startedNanos),
                     goals
                 ));
             }
