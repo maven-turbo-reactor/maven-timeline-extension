@@ -37,6 +37,11 @@ public class TimelineHelper {
     private long startNanos;
     private AtomicInteger workerThreadCounter;
     private ThreadLocal<Integer> currentWorkerThreadId;
+    /**
+     * Finish time of the last goal recorded by the thread, used to keep the synthetic {@link #PREPARE_GOAL} of a
+     * module from overlapping goals of other modules the thread has been executing meanwhile.
+     */
+    private ThreadLocal<long[]> lastFinishedNanos;
     private Map<Integer, Map<GroupArtifactId, ModuleData>> threadModules;
     private Map<GroupArtifactId, ProjectData> projects;
     private MetricsCollector metricsCollector;
@@ -137,6 +142,7 @@ public class TimelineHelper {
         workerThreadCounter = new AtomicInteger();
         // start with 0
         currentWorkerThreadId = ThreadLocal.withInitial(workerThreadCounter::getAndIncrement);
+        lastFinishedNanos = ThreadLocal.withInitial(() -> new long[]{Long.MIN_VALUE});
         threadModules = Collections.synchronizedMap(new LinkedHashMap<>());
         projects = new ConcurrentHashMap<>();
         if (dockerContainersCollector != null) {
@@ -169,9 +175,12 @@ public class TimelineHelper {
         // thread then (it is a time of waiting in the queue), so it is not shown to keep the thread lanes exclusive.
         if (projectData.prepareAdded.compareAndSet(false, true)
             && projectData.startedThreadId == currentWorkerThreadId.get()) {
+            // the thread may have been busy with goals of other modules after it started this one (Maven 4
+            // concurrent builder), the preparation is what is left after them
+            long prepareStart = Math.max(projectData.startedNanos, lastFinishedNanos.get()[0]);
             moduleData.completeGoals.add(new CompleteGoal(
                 PREPARE_GOAL, PREPARE_GOAL, null,
-                projectData.startedNanos, projectData.startedNanos, System.nanoTime(), true));
+                prepareStart, prepareStart, System.nanoTime(), true));
         }
         moduleData.startedGoal = new StartedGoal(System.nanoTime());
     }
@@ -209,13 +218,20 @@ public class TimelineHelper {
                 moduleData.startedGoal.startedNanosGoal, preparedGoalNanos, System.nanoTime(), success);
             moduleData.completeGoals.add(completeGoal);
             moduleData.startedGoal = null;
+            markFinished(completeGoal.finishedNanos);
         } else if (!success) {
             // there is no measured span to report, yet a failure should never be silently dropped from the
             // timeline: record a zero-length goal at the failure moment, the report renders it as a marker
             long failedNanos = System.nanoTime();
             moduleData.completeGoals.add(new CompleteGoal(goalName, type, mojoExecution.getLifecyclePhase(),
                 failedNanos, failedNanos, failedNanos, false));
+            markFinished(failedNanos);
         }
+    }
+
+    private void markFinished(long nanos) {
+        long[] last = lastFinishedNanos.get();
+        last[0] = Math.max(last[0], nanos);
     }
 
     static String getPluginName(String pluginArtifactId) {
