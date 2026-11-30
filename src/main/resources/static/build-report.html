@@ -95,6 +95,7 @@
   </header>
   <div class="toolbar">
     <button id="resetZoom">Reset zoom</button>
+    <button id="zoomOut" title="Zoom out to 2× the build width (scroll/pinch stop at the whole build)">Zoom out 2×</button>
     <span class="hint">Scroll / pinch / double-click to zoom · drag or two-finger swipe to pan · all charts stay aligned</span>
   </div>
 
@@ -193,10 +194,10 @@ let suppress=false;           // re-entrancy guard between zoom <-> brush
 let navMove=null;             // navigator's window setter, in build time (set by buildNavigator)
 let navDraw=null;             // navigator's context redraw (set by buildNavigator)
 
-// k=1 is "whole build visible" (the default view); k<1 zooms out past it, leaving
-// slack — d3's default constrain() would center the build in that slack, we pin it
+// k=1 is "whole build visible" (the default view); scroll/pinch stop there. The "Zoom out"
+// button goes past it to K_OUT, leaving slack — d3's default constrain() would center the build in that slack, we pin it
 // to the left edge instead (tx=0) so t=0 always sits at the y-axis.
-const K_MIN=0.5, K_MAX=20000;
+const K_MIN=1, K_OUT=0.5, K_MAX=20000;
 const K_MAX_BRUSH=10000;        // navigator handles are coarse, so they zoom less deep
 // tx window that keeps the build inside the viewport: [(1-k)*w, 0] for k>=1,
 // collapsing to {0} once k<1 and the lower bound goes positive (→ pinned left).
@@ -218,6 +219,9 @@ function syncTransform(t){ d3.selectAll("svg .zoom-overlay").property("__zoom", 
 // (it shrinks with the focus charts when zoomed out past the whole build), so redraw
 // it before syncing the window — the window is measured in its scale.
 function applyView(syncWindow){
+  // wheel/pinch may not go below k=1, except while already zoomed out via the button
+  zoom.scaleExtent([current.k<1?K_OUT:K_MIN,K_MAX]);
+  d3.select("#zoomOut").property("disabled",current.k<=K_OUT);
   syncTransform(current);
   xz = current.rescaleX(x);
   charts.forEach(c=>c.draw());
@@ -234,7 +238,7 @@ function onZoom(ev){
 // drive the view from a build-time window (used by the navigator brush)
 function setView(t0,t1){
   const px0=x(t0), px1=x(t1);
-  const k=Math.max(K_MIN, Math.min(K_MAX_BRUSH, INNERW/Math.max(1, px1-px0)));
+  const k=Math.max(K_OUT, Math.min(K_MAX_BRUSH, INNERW/Math.max(1, px1-px0)));
   current=d3.zoomIdentity.translate(clampTx(-k*px0,k,INNERW),0).scale(k);
   applyView(false);
 }
@@ -255,6 +259,11 @@ function panBy(dpx){
 function applyZoomBehavior(svg,innerW,innerH){
   zoom.translateExtent([[0,0],[innerW,innerH]]).extent([[0,0],[innerW,innerH]]);
   svg.select(".zoom-overlay").call(zoom).property("__zoom", current);
+}
+
+function zoomOutMore(){
+  current=d3.zoomIdentity.scale(K_OUT);
+  applyView(true);
 }
 
 function resetZoom(){
@@ -637,6 +646,7 @@ function buildAll(){
   buildNavigator();
 }
 d3.select("#resetZoom").on("click",resetZoom);
+d3.select("#zoomOut").on("click",zoomOutMore);
 let rt;addEventListener("resize",()=>{clearTimeout(rt);rt=setTimeout(()=>{xz=x;buildAll();},150);});
 
 // trackpad two-finger horizontal swipe → pan the timeline left/right.
