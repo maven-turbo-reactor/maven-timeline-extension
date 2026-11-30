@@ -392,7 +392,10 @@ function buildGantt(){
         // the ✕ marker gets a lower width threshold: a failure must stay recognizable when zoomed out
         if(w<=46)return d.failed&&w>11?"✕":"";
         const mark=d.failed?"✕ ":"";
-        return w>120?`${mark}${d.module} · ${d.goal}`:mark+d.module;});
+        const full=w>120?`${mark}${d.module} · ${d.goal}`:mark+d.module;
+        // keep the label inside its own bar: truncate to the pixel width (~5.8px/char at 10px font)
+        const max=Math.floor((w-10)/5.8);
+        return full.length<=max?full:max>1?full.slice(0,max-1)+"…":"";});
     drawFrame();
   }
 
