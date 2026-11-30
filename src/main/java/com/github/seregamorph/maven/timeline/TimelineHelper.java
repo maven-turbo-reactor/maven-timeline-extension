@@ -11,6 +11,7 @@ import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 import javax.annotation.Nullable;
@@ -72,8 +73,6 @@ public class TimelineHelper {
 
         private final long startedNanos;
 
-        private final int startedThreadId;
-
         /**
          * Set by the thread that adds the synthetic {@link #PREPARE_GOAL}.
          */
@@ -81,9 +80,13 @@ public class TimelineHelper {
 
         private volatile long finishedNanos;
 
-        private ProjectData(long startedNanos, int startedThreadId) {
+        /**
+         * Finish time of the last goal of the project (on any thread).
+         */
+        private final AtomicLong lastGoalFinishedNanos = new AtomicLong(Long.MIN_VALUE);
+
+        private ProjectData(long startedNanos) {
             this.startedNanos = startedNanos;
-            this.startedThreadId = startedThreadId;
         }
     }
 
@@ -170,19 +173,29 @@ public class TimelineHelper {
         // called before beforeMojoExecution(MojoExecutionEvent)
         ModuleData moduleData = getModuleData(executionEvent.getProject());
         ProjectData projectData = getProjectData(executionEvent.getProject());
-        // The span between the project start and its first goal. With the Maven 4 concurrent builder the first goal
-        // can be executed by another thread than the one that started the project; the span does not occupy any
-        // thread then (it is a time of waiting in the queue), so it is not shown to keep the thread lanes exclusive.
-        if (projectData.prepareAdded.compareAndSet(false, true)
-            && projectData.startedThreadId == currentWorkerThreadId.get()) {
-            // the thread may have been busy with goals of other modules after it started this one (Maven 4
-            // concurrent builder), the preparation is what is left after them
+        // The span between the project start and its first goal, shown on the thread that executes the first goal
+        // (with the Maven 4 concurrent builder it may differ from the one that started the project).
+        long now = System.nanoTime();
+        long startedGoalNanos = now;
+        if (!projectData.prepareAdded.compareAndSet(false, true)) {
+            // (a goal that is already in progress on this thread means a forked execution: it is not extended)
+            // Time since this thread and the project were both free again, up to the mojo start. In the Maven 4
+            // concurrent builder dependencies of a step are resolved right before its first mojo starts (the
+            // thread is busy with it, but no event is fired), so this interval is reported as the preparation
+            // part of the goal. For the other builders it is the negligible time between two goals.
+            long readyNanos = Math.max(lastFinishedNanos.get()[0], projectData.lastGoalFinishedNanos.get());
+            if (moduleData.startedGoal == null && readyNanos != Long.MIN_VALUE && readyNanos < now) {
+                startedGoalNanos = readyNanos;
+            }
+        } else {
+            // the thread may have been busy with goals of other modules after the project started (Maven 4
+            // concurrent builder), the preparation is what is left after them: lanes stay exclusive
             long prepareStart = Math.max(projectData.startedNanos, lastFinishedNanos.get()[0]);
             moduleData.completeGoals.add(new CompleteGoal(
                 PREPARE_GOAL, PREPARE_GOAL, null,
-                prepareStart, prepareStart, System.nanoTime(), true));
+                prepareStart, prepareStart, now, true));
         }
-        moduleData.startedGoal = new StartedGoal(System.nanoTime());
+        moduleData.startedGoal = new StartedGoal(startedGoalNanos);
     }
 
     void beforeMojoExecution(MojoExecutionEvent event) {
@@ -218,15 +231,20 @@ public class TimelineHelper {
                 moduleData.startedGoal.startedNanosGoal, preparedGoalNanos, System.nanoTime(), success);
             moduleData.completeGoals.add(completeGoal);
             moduleData.startedGoal = null;
-            markFinished(completeGoal.finishedNanos);
+            markFinished(getProjectData(event.getProject()), completeGoal.finishedNanos);
         } else if (!success) {
             // there is no measured span to report, yet a failure should never be silently dropped from the
             // timeline: record a zero-length goal at the failure moment, the report renders it as a marker
             long failedNanos = System.nanoTime();
             moduleData.completeGoals.add(new CompleteGoal(goalName, type, mojoExecution.getLifecyclePhase(),
                 failedNanos, failedNanos, failedNanos, false));
-            markFinished(failedNanos);
+            markFinished(getProjectData(event.getProject()), failedNanos);
         }
+    }
+
+    private void markFinished(ProjectData projectData, long nanos) {
+        projectData.lastGoalFinishedNanos.accumulateAndGet(nanos, Math::max);
+        markFinished(nanos);
     }
 
     private void markFinished(long nanos) {
@@ -287,7 +305,7 @@ public class TimelineHelper {
     }
 
     private ProjectData getProjectData(MavenProject project) {
-        return projects.computeIfAbsent(groupArtifactId(project), $ -> new ProjectData(System.nanoTime(), currentWorkerThreadId.get()));
+        return projects.computeIfAbsent(groupArtifactId(project), $ -> new ProjectData(System.nanoTime()));
     }
 
     private ModuleData getModuleData(MavenProject project) {
