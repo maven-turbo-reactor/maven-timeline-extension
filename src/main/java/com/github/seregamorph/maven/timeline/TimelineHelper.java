@@ -301,7 +301,20 @@ public class TimelineHelper {
 
     void onCompleteProject(ProjectExecutionEvent event, boolean success) {
         metricsCollector.decActiveTasks();
-        getProjectData(event.getProject()).finishedNanos = System.nanoTime();
+        ProjectData projectData = getProjectData(event.getProject());
+        long now = System.nanoTime();
+        if (projectData.prepareAdded.compareAndSet(false, true)) {
+            // no goal was executed (e.g. nothing bound to the requested phases, or the dependency resolution
+            // failed): the whole project span is the preparation, shown as the synthetic goal as well
+            long prepareStart = Math.max(projectData.startedNanos, lastFinishedNanos.get()[0]);
+            if (prepareStart < now) {
+                getModuleData(event.getProject()).completeGoals.add(new CompleteGoal(
+                    PREPARE_GOAL, PREPARE_GOAL, null,
+                    prepareStart, prepareStart, now, true));
+                markFinished(projectData, now);
+            }
+        }
+        projectData.finishedNanos = now;
     }
 
     private ProjectData getProjectData(MavenProject project) {
@@ -353,12 +366,7 @@ public class TimelineHelper {
                 GroupArtifactId groupArtifactId = moduleDataEntry.getKey();
                 ModuleData moduleData = moduleDataEntry.getValue();
                 List<BuildData.Goal> goals = new ArrayList<>();
-                boolean hasExecutedGoal = moduleData.completeGoals.stream()
-                    .anyMatch(completeGoal -> !PREPARE_GOAL.equals(completeGoal.name));
                 for (CompleteGoal completeGoal : moduleData.completeGoals) {
-                    if (!hasExecutedGoal && PREPARE_GOAL.equals(completeGoal.name)) {
-                        continue;
-                    }
                     if (!PREPARE_GOAL.equals(completeGoal.name)) {
                         totalGoals++;
                     }
