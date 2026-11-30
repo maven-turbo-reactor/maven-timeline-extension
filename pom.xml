@@ -5,7 +5,7 @@
     <parent>
         <groupId>com.github.seregamorph</groupId>
         <artifactId>maven-turbo-reactor-parent</artifactId>
-        <version>0.3</version>
+        <version>0.4</version>
     </parent>
 
     <artifactId>maven-timeline-extension</artifactId>
@@ -41,7 +41,8 @@
     </licenses>
 
     <properties>
-        <maven.version>4.0.0-rc-5</maven.version>
+        <maven.version>4.0.0-rc-7</maven.version>
+        <jackson.version>2.23.0</jackson.version>
         <maven-dependency-plugin.version>3.11.0</maven-dependency-plugin.version>
         <d3.version>7.9.0</d3.version>
     </properties>
@@ -77,6 +78,7 @@
         <dependency>
             <groupId>com.fasterxml.jackson.core</groupId>
             <artifactId>jackson-databind</artifactId>
+            <version>${jackson.version}</version>
         </dependency>
 
         <!--test-->
