@@ -49,7 +49,7 @@ into `.mvn/maven.config`, e.g. `-DtimelineDocker=false`.
 
 All times and durations are in seconds since the build start.
 
-- `meta`: `threads`, `modules`, `totalGoals`, `duration` (wall clock), `serialDuration` (sum of all module durations).
+- `meta`: `threads`, `builder` (Maven builder id), `modules`, `totalGoals`, `duration` (wall clock), `serialDuration` (sum of all module durations).
 - `tasks[]`: one per module — `module`, `thread` (worker thread index), `start`, `end`, `dur`, `goals[]`.
   - `goals[]`: `name`, `type`, `phase`, `start`, `end`, `prepareDur`, `execDur`, `failed`.
   - The first goal of every module is a synthetic `<prepare>` span (module start → first mojo start), mostly

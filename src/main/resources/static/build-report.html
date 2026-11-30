@@ -683,7 +683,7 @@ function ingest(data){
   // the timeline itself only shows where it happened
   const failed=goals.filter(d=>d.failed);
   failLegend.style("display",failed.length?null:"none");
-  d3.select("#subline").html(`${N_THREADS} worker threads`+(failed.length
+  d3.select("#subline").html(`${N_THREADS} worker threads`+(meta.builder?` (${esc(meta.builder)} builder)`:"")+(failed.length
     ? ` · <span class="fail-note">✕ failed: ${esc(failed[0].module)} · ${esc(failed[0].goal)}`+
       `${failed.length>1?` (+${failed.length-1} more)`:""}</span>`
     : ""));

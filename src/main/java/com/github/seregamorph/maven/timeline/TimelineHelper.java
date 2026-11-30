@@ -401,6 +401,7 @@ public class TimelineHelper {
         int modulesNumber = session.getAllProjects().size();
         BuildData.Meta meta = new BuildData.Meta(
             workerThreadCounter.get(),
+            session.getRequest() == null ? null : session.getRequest().getBuilderId(),
             modulesNumber,
             totalGoals,
             durationSec,

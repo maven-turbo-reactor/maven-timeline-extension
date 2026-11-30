@@ -49,6 +49,7 @@ public final class BuildData {
     public static final class Meta {
 
         private final int threads;
+        private final String builder;
         private final int modules;
         private final int totalGoals;
         private final BigDecimal duration;
@@ -57,12 +58,14 @@ public final class BuildData {
         @JsonCreator
         public Meta(
             @JsonProperty("threads") int threads,
+            @JsonProperty("builder") String builder,
             @JsonProperty("modules") int modules,
             @JsonProperty("totalGoals") int totalGoals,
             @JsonProperty("duration") BigDecimal duration,
             @JsonProperty("serialDuration") BigDecimal serialDuration
         ) {
             this.threads = threads;
+            this.builder = builder;
             this.modules = modules;
             this.totalGoals = totalGoals;
             this.duration = duration;
@@ -71,6 +74,10 @@ public final class BuildData {
 
         public int getThreads() {
             return threads;
+        }
+
+        public String getBuilder() {
+            return builder;
         }
 
         public int getModules() {
