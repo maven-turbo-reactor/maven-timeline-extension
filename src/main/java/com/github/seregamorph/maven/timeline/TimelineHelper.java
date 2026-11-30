@@ -353,7 +353,12 @@ public class TimelineHelper {
                 GroupArtifactId groupArtifactId = moduleDataEntry.getKey();
                 ModuleData moduleData = moduleDataEntry.getValue();
                 List<BuildData.Goal> goals = new ArrayList<>();
+                boolean hasExecutedGoal = moduleData.completeGoals.stream()
+                    .anyMatch(completeGoal -> !PREPARE_GOAL.equals(completeGoal.name));
                 for (CompleteGoal completeGoal : moduleData.completeGoals) {
+                    if (!hasExecutedGoal && PREPARE_GOAL.equals(completeGoal.name)) {
+                        continue;
+                    }
                     if (!PREPARE_GOAL.equals(completeGoal.name)) {
                         totalGoals++;
                     }
