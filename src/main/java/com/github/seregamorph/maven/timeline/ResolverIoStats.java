@@ -77,4 +77,15 @@ public class ResolverIoStats {
             return new ArrayList<>(transfers);
         }
     }
+
+    /**
+     * Transfers recorded after the first {@code index} ones (in completion order).
+     */
+    List<Transfer> getTransfersSince(int index) {
+        synchronized (transfers) {
+            return index >= transfers.size()
+                ? Collections.emptyList()
+                : new ArrayList<>(transfers.subList(index, transfers.size()));
+        }
+    }
 }

@@ -32,6 +32,10 @@ Register it in `.mvn/extensions.xml` in the root of the project (not in `pom.xml
 - With `timelineJsonReport=true`: `build-report.html` plus a separate `build-data.json`, which the page fetches at
   runtime (so it must be served over HTTP rather than opened via `file://`). The JSON file is the easiest input for
   automated analysis of a build.
+- With `timelineLive=true`: additionally `.mvn/target/timeline/build-report.html` under the root project (out of reach
+  of `mvn clean`) is written at the build start and shows the build in progress, polling (over HTTP)
+  `timeline-metadata.json` and `timeline-events.jsonl` in the same directory (one JSON event per line: `session`,
+  `start` of a goal, completed `goal`, sampled `metric`, `end`). At the end it is replaced with the regular report.
 
 The report is written even when the build fails; the failed goal is highlighted in red.
 
@@ -41,6 +45,7 @@ The report is written even when the build fails; the failed goal is highlighted 
 |----------------------|---------|----------------------------------------------------------|----------------------------------------------------------------------------------------------------------------------------------|
 | `timelineJsonReport` | `false` | system property, user property (`-D`), root project property | `true` emits `build-report.html` + separate `build-data.json` instead of a single self-contained HTML file.                  |
 | `timelineDocker`     | `true`  | system property, user property (`-D`)                    | `false` disables polling `docker ps` (once per second) for running containers. The docker chart is hidden if no container ran. |
+| `timelineLive`       | `false` | system property, user property (`-D`)                    | `true` makes the report progressive: written at the build start and updated while the build runs (serve it over HTTP). |
 
 Boolean values are case-sensitive: only the literal `true` / `false` is recognized. The properties can also be put
 into `.mvn/maven.config`, e.g. `-DtimelineDocker=false`.

@@ -92,6 +92,15 @@
   table.summary td.goal .caret { display: inline-block; width: 12px; color: var(--muted); }
   table.summary tr.sub td { color: var(--muted); font-size: 11px; padding-top: 1px; padding-bottom: 1px; }
   table.summary tr.sub td.goal .cell { margin-left: 16px; }
+  /* live (progressive) mode: running goals pulse, the header carries a LIVE badge */
+  @keyframes pulse { 0%,100% { opacity: 1; } 50% { opacity: .45; } }
+  .task rect.active { animation: pulse 1.2s ease-in-out infinite; stroke: #1f2933; stroke-width: 1.5; }
+  .live-badge { display: inline-flex; align-items: center; gap: 6px; color: #d23f3f; font-size: 11px;
+    font-weight: 700; letter-spacing: .06em; }
+  .live-badge i { width: 8px; height: 8px; border-radius: 50%; background: #d23f3f;
+    animation: pulse 1.2s ease-in-out infinite; }
+  .live-badge.stale { color: var(--muted); }
+  .live-badge.stale i { background: var(--muted); animation: none; }
   .report-foot { text-align: center; color: var(--muted); font-size: 11px; padding: 8px 0 4px; }
   .report-foot a { color: var(--muted); text-decoration: none; }
   .report-foot a:hover { color: var(--accent); text-decoration: underline; }
@@ -100,6 +109,7 @@
 <body>
 <div class="wrap">
   <header class="report-head">
+    <span class="live-badge" id="liveBadge" style="display:none"><i></i>LIVE</span>
     <h1 id="headline">Build timeline</h1>
     <span class="sub" id="subline"></span>
   </header>
@@ -206,6 +216,9 @@ function showTip(html,ev){tip.html(html).style("opacity",1);
   tip.style("left",X+"px").style("top",Y+"px");}
 const hideTip=()=>tip.style("opacity",0);
 
+// islands (see buildGantt) of the framed module, cleared whenever goals change (live mode)
+const islandCache=new Map();
+
 /* registry of focus charts so a zoom on one re-renders all */
 const charts=[];
 let INNERW=0;                 // shared inner pixel width (same for every chart)
@@ -213,6 +226,7 @@ let current=d3.zoomIdentity;  // single source of truth for the view transform
 let suppress=false;           // re-entrancy guard between zoom <-> brush
 let navMove=null;             // navigator's window setter, in build time (set by buildNavigator)
 let navDraw=null;             // navigator's context redraw (set by buildNavigator)
+let navFrozen=()=>false;      // true while a navigator brush gesture is in progress
 
 // k=1 is "whole build visible" (the default view); scroll/pinch stop there. The "Zoom out"
 // button goes past it to K_OUT, leaving slack — d3's default constrain() would center the build in that slack, we pin it
@@ -396,7 +410,6 @@ function buildGantt(){
   // module in between, so a module is framed as a set of "islands": runs of its goals (and <prepare>)
   // that follow each other on a lane with no goal of another module in between.
   let frameKey=null;
-  const islandCache=new Map();
   function moduleIslands(module){
     if(islandCache.has(module))return islandCache.get(module);
     const mine=goals.filter(d=>d.module===module).sort((a,b)=>a.start-b.start||a.end-b.end);
@@ -464,7 +477,8 @@ function buildGantt(){
       .attr("fill",d=>d.failed?"url(#failHatch)":isPrepare(d)?"url(#prepHatch)":goalColor(d))
       .attr("stroke",d=>d.failed?FAIL_STROKE:isPrepare(d)?"#7b8794":null)
       .attr("stroke-dasharray",d=>!d.failed&&isPrepare(d)?"2 2":null)
-      .attr("stroke-width",d=>d.failed?1.5:isPrepare(d)?1:null);
+      .attr("stroke-width",d=>d.failed?1.5:isPrepare(d)?1:null)
+      .classed("active",d=>!!d.active);
     // labels: a <text> only for goals whose label fits
     const label=d=>{const w=Math.min(innerW,xz(d.end))-left(d);
       // the ✕ marker gets a lower width threshold: a failure must stay recognizable when zoomed out
@@ -505,9 +519,10 @@ function buildGantt(){
         `<b>${esc(hit.module)}</b>`+
         `<br><b>${esc(hit.goal)}</b>`+
         (hit.failed?`<br><b style="color:#ff6b6b">✕ FAILED</b>`:"")+
+        (hit.active?`<br><b style="color:#7ee2a8">● running · ${fmtTime(hit.end-hit.start)}</b>`:"")+
         `<br><span class="row">worker-${hit.thread+1}</span>`+
         `<br><span class="row">start: <b>${fmtTime(hit.start)}</b></span>`+
-        (isPrepare(hit)
+        (hit.active?"":isPrepare(hit)
           ? `<br><span class="row">prepare time: <b>${fmtDur(hit.execDur)}</b></span>`
           : `<br><span class="row">prepare time: <b>${fmtDur(hit.prepareDur)}</b></span>`+
             `<br><span class="row">exec time: <b>${fmtDur(hit.execDur)}</b></span>`)+
@@ -528,13 +543,19 @@ function buildMetric(id,opts){
   const g=svg.append("g").attr("transform",`translate(${M.left},${M.top})`);
   // a missing value (e.g. docker counts before the first poll) reads as 0
   const val=(m,key)=>m[key]??0;
-  const yMax=opts.yMax ?? d3.max(opts.series.flatMap(s=>metrics.map(m=>val(m,s.key))))*1.1;
-  const y=d3.scaleLinear().domain([0,yMax]).range([innerH,0]).nice();
-
-  g.append("g").attr("class","grid")
-    .call(d3.axisLeft(y).ticks(2).tickSize(-innerW).tickFormat("")).select(".domain").remove();
-  const yAxis=g.append("g").attr("class","axis")
-    .call(d3.axisLeft(y).ticks(2).tickFormat(v=>(opts.fmtY?opts.fmtY(v):v)+(opts.unit||"")));
+  const y=d3.scaleLinear().range([innerH,0]);
+  const yGrid=g.append("g").attr("class","grid");
+  const yAxis=g.append("g").attr("class","axis");
+  // recomputed on every draw, as the live report keeps appending samples
+  let yMaxDrawn=null;
+  function drawY(){
+    const yMax=opts.yMax ?? ((d3.max(opts.series.flatMap(s=>metrics.map(m=>val(m,s.key))))||0)*1.1||1);
+    if(yMax===yMaxDrawn) return;
+    yMaxDrawn=yMax;
+    y.domain([0,yMax]).nice();
+    yGrid.call(d3.axisLeft(y).ticks(2).tickSize(-innerW).tickFormat("")).select(".domain").remove();
+    yAxis.call(d3.axisLeft(y).ticks(2).tickFormat(v=>(opts.fmtY?opts.fmtY(v):v)+(opts.unit||"")));
+  }
   const xAxisG=g.append("g").attr("class","axis").attr("transform",`translate(0,${innerH})`);
 
   const clipId="clip_"+id;
@@ -550,6 +571,7 @@ function buildMetric(id,opts){
 
   const bisect=d3.bisector(m=>m.t).center;
   function draw(){
+    drawY();
     xAxisG.call(d3.axisBottom(xz).ticks(10).tickFormat(fmtAxisZoomed()));
     opts.series.forEach((s,i)=>{
       const area=d3.area().x(m=>xz(m.t)).y0(innerH).y1(m=>y(val(m,s.key)));
@@ -568,6 +590,7 @@ function buildMetric(id,opts){
     .on("pointermove.cross",ev=>{
       const px=d3.pointer(ev)[0], tVal=xz.invert(px);
       moveCrosshair(tVal);
+      if(!metrics.length) return;
       const m=metrics[Math.max(0,Math.min(metrics.length-1,bisect(metrics,tVal)))];
       let rows=`<b>t = ${fmtTime(m.t)}</b>`;
       opts.series.forEach(s=>rows+=`<br><span class="row">${s.label}: <b>${(opts.fmtY?opts.fmtY(val(m,s.key)):Math.round(val(m,s.key)))}${opts.unit||""}</b></span>`);
@@ -586,8 +609,7 @@ function buildNavigator(){
   const g=svg.append("g").attr("transform",`translate(${M.left},${M.top})`);
 
   // faint context: active-task count across the whole build, so the scrollbar has visual reference
-  const yMax=d3.max(metrics,m=>m.active)||1;
-  const y=d3.scaleLinear().domain([0,yMax]).range([innerH,0]);
+  const y=d3.scaleLinear().range([innerH,0]);
   // the context spans the whole build, but its footprint follows the focus charts:
   // zoomed out past k=1 the build occupies only the left k·innerW pixels there, so
   // shrink the context to match and stay column-aligned with the Execution panel.
@@ -604,7 +626,8 @@ function buildNavigator(){
   let frozen=null;
   function draw(){
     if(frozen) return;
-    xn.range([0, innerW*Math.min(1,current.k)]);
+    xn.domain([T0,T1]).range([0, innerW*Math.min(1,current.k)]);
+    y.domain([0,d3.max(metrics,m=>m.active)||1]);
     areaPath.attr("d",area(metrics));
     const marks=failG.selectAll("line").data(goals.filter(d=>d.failed));
     marks.exit().remove();
@@ -628,6 +651,7 @@ function buildNavigator(){
   // expose a setter the zoom handler can call to keep the window in sync. clamped:
   // zoomed out past k=1 the view is wider than the build, so the raw window would
   // reach past the context — there the window just covers everything.
+  navFrozen = () => !!frozen;
   navMove = dom => brushG.call(brush.move,
     [Math.max(0,xn(dom[0])), Math.min(innerW,xn(dom[1]))]);
   navDraw = draw;
@@ -667,7 +691,7 @@ let goalSummary=[], goalSummaryExpanded=false;
 const fmtSum=v=>v===0?"0":v>=60?fmtTime(v):fmtDur(v);
 
 function computeGoalSummary(){
-  const byName=d3.rollup(goals,
+  const byName=d3.rollup(goals.filter(d=>!d.active),
     v=>({count:v.length,
          failures:v.filter(d=>d.failed).length,
          prepare:d3.sum(v,d=>d.prepareDur||0),
@@ -720,7 +744,7 @@ let moduleSummary=[], moduleSummaryExpanded=false, moduleSummaryOpen=false;
 const openModules=new Set();   // modules whose goal breakdown is shown; survives the top/all toggle
 
 function computeModuleSummary(){
-  const byModule=d3.rollup(goals,v=>{
+  const byModule=d3.rollup(goals.filter(d=>!d.active),v=>{
     const real=v.filter(d=>!isPrepare(d));
     // <prepare> books its whole duration as exec time (see the gantt tooltip); here it is setup, so prepare
     const prepare=d3.sum(v,d=>isPrepare(d)?(d.execDur||0):(d.prepareDur||0));
@@ -736,7 +760,6 @@ function computeModuleSummary(){
             goalRows};
   },d=>d.module);
   moduleSummary=Array.from(byModule,([module,s])=>({module,...s})).sort((a,b)=>b.total-a.total);
-  openModules.clear();
 }
 
 function renderModuleSummary(){
@@ -805,6 +828,8 @@ d3.select("#moduleSummary").on("click",ev=>{
 });
 
 /* ====================== build & wire ====================== */
+const hasDockerData=()=>(d3.max(metrics,m=>m.dockerContainers||0)||0)>0;
+let dockerShown=false;
 function buildAll(){
   charts.length=0; current=d3.zoomIdentity; xz=x; navMove=null; navDraw=null;
   charts.push(buildGantt());
@@ -818,7 +843,7 @@ function buildAll(){
     {key:"daemonThreads",label:"Daemon threads",color:"#2f6fed",fill:"#5b8def",fillOpacity:0.5}]}));
   // the fields are absent unless docker was available and a container was seen during the build;
   // Testcontainers ones are a subset of the total, nested inside it like the daemon threads
-  const hasDocker=(d3.max(metrics,m=>m.dockerContainers||0)||0)>0;
+  const hasDocker=dockerShown=hasDockerData();
   d3.select("#dockerPanel").style("display",hasDocker?null:"none");
   if(hasDocker) charts.push(buildMetric("docker",{height:64,series:[
     {key:"dockerContainers",label:"Total containers",color:"#3a9a9f",fill:"#7cc7c9",fillOpacity:0.45},
@@ -884,13 +909,218 @@ function ingest(data){
   buildAll();
 }
 
+/* ====================== live (progressive) report ======================
+   With -DtimelineLive=true the extension writes this page at the build start with the
+   "live" token instead of the build data. The page then polls the sibling files:
+   timeline-metadata.json (fixed: build id and start time) and timeline-events.jsonl
+   (one event per line, appended during the build). Running goals are rendered up to
+   "now" and pulse. On the "end" event the page reloads: by then the extension has
+   replaced it with the regular self-contained report. */
+const LIVE_POLL_MS=1000, LIVE_TICK_MS=250, LIVE_STALE_MS=15000;
+const live={meta:null, offset:0, tail:new Uint8Array(0), done:[], active:new Map(), seq:0,
+  modules:null, builder:null, lastT:0, lastDataAt:Date.now(), threads:0, metaChecked:0};
+const liveNow=()=>live.endT!=null?live.endT:Math.max(live.lastT,(Date.now()-live.meta.startEpochMs)/1000);
+
+function liveReset(meta){
+  live.meta=meta; live.offset=0; live.tail=new Uint8Array(0); live.done=[]; live.active.clear();
+  live.modules=null; live.builder=meta.builder; live.ended=false; live.endT=null; live.lastT=0; live.threads=0; live.lastDataAt=Date.now();
+  metrics=[]; goals=[]; N_THREADS=0;
+}
+
+function liveEvent(ev){
+  if(ev.t!=null) live.lastT=Math.max(live.lastT,+ev.t);
+  switch(ev.e){
+    case "session": live.modules=ev.modules; if(ev.builder) live.builder=ev.builder; break;
+    case "start":{
+      // a module runs one goal at a time on a thread: a new start supersedes the previous one there
+      // (e.g. the enclosing goal of a forked lifecycle, or the synthetic <prepare>)
+      for(const [k,a] of live.active) if(a.module===ev.module&&a.thread===ev.thread) live.active.delete(k);
+      live.active.set(ev.module+"|"+ev.name,{uid:"a"+(live.seq++), module:ev.module, thread:ev.thread,
+        goal:ev.name, type:ev.type, phase:ev.phase, start:+ev.start, end:+ev.start, active:true});
+      live.threads=Math.max(live.threads,ev.thread+1);
+      live.lastT=Math.max(live.lastT,+ev.start);
+      break;}
+    case "goal":
+      // with the Maven 4 concurrent builder <prepare> may end on another thread than it started
+      live.active.delete(ev.module+"|"+ev.name);
+      live.done.push({uid:"g"+(live.seq++), module:ev.module, thread:ev.thread,
+        goal:ev.name, type:ev.type, phase:ev.phase, start:+ev.start, end:+ev.end,
+        prepareDur:+ev.prepareDur, execDur:+ev.execDur, failed:!!ev.failed});
+      live.threads=Math.max(live.threads,ev.thread+1);
+      live.lastT=Math.max(live.lastT,+ev.end);
+      break;
+    case "metric":{
+      const m=Object.assign({},ev); delete m.e;
+      metrics.push(m);
+      break;}
+    case "end":{
+      // the final report has been written over this page. Reload only once per build: if this
+      // page is still the live one after the reload (the final write failed), stay put instead
+      // of reloading in a loop
+      const key="timelineLiveReloaded:"+live.meta.buildId;
+      let reloaded=false;
+      try{ reloaded=sessionStorage.getItem(key)!=null; sessionStorage.setItem(key,"1"); }catch(e){}
+      live.ended=true; live.endT=+ev.t;
+      if(!reloaded) location.reload();
+      return false;}
+  }
+  return true;
+}
+
+// the visible time window survives the domain growth: zoomed in it stays put (or keeps
+// following the tail if it was showing the latest part), zoomed out it shows the whole build
+function liveApplyDomain(prevT1){
+  if(current.k>1&&!navFrozen()){
+    const dom=xz.domain(), following=dom[1]>=prevT1-1e-6, shift=following?T1-prevT1:0;
+    x.domain([T0,T1]);
+    setView(dom[0]+shift,dom[1]+shift);
+    if(navMove){ suppress=true; navMove(xz.domain()); suppress=false; }
+  }else{
+    x.domain([T0,T1]);
+    applyView(true);
+  }
+}
+
+function liveRender(structural){
+  const prevT1=T1;
+  const now=liveNow();
+  live.active.forEach(a=>a.end=Math.max(a.start,now));
+  T1=Math.max(now,1e-3);
+  if(structural){
+    goals=live.done.concat(Array.from(live.active.values()));
+    islandCache.clear();
+    totalGoals=live.done.filter(d=>!isPrepare(d)).length;
+    computeGoalSummary(); renderGoalSummary();
+    computeModuleSummary(); renderModuleSummary();
+    const failed=live.done.filter(d=>d.failed);
+    failLegend.style("display",failed.length?null:"none");
+    if(Math.max(1,live.threads)!==N_THREADS||hasDockerData()!==dockerShown){
+      // a new lane (or the docker chart appears): rebuild the charts, keeping the visible window
+      const dom=current.k>1?xz.domain():null;
+      N_THREADS=Math.max(1,live.threads);
+      x.domain([T0,T1]);
+      buildAll();
+      if(dom) setView(dom[0],dom[1]);
+      if(navMove){ suppress=true; navMove(xz.domain()); suppress=false; }
+      liveHeader();
+      return;
+    }
+  }
+  liveApplyDomain(prevT1);
+  liveHeader();
+}
+
+function liveHeader(){
+  const stale=Date.now()-live.lastDataAt>LIVE_STALE_MS;
+  d3.select("#liveBadge").style("display",null).classed("stale",stale);
+  const running=Array.from(live.active.values()).filter(a=>!isPrepare(a)).length;
+  d3.select("#headline").text(`Build in progress · ${fmtTime(T1)} · ${totalGoals} goals done`+
+    (live.modules!=null?` in ${live.modules} modules`:"")+` · ${running} running`);
+  const failed=live.done.filter(d=>d.failed);
+  d3.select("#subline").html(`${N_THREADS} worker threads`+(live.builder?` (${esc(live.builder)} builder)`:"")+
+    (stale?` · no updates for ${Math.round((Date.now()-live.lastDataAt)/1000)}s`:"")+
+    (failed.length?` · <span class="fail-note">✕ failed: ${esc(failed[0].module)} · ${esc(failed[0].goal)}`+
+      `${failed.length>1?` (+${failed.length-1} more)`:""}</span>`:""));
+}
+
+async function liveFetchMeta(){
+  const r=await fetch("timeline-metadata.json",{cache:"no-store"});
+  if(!r.ok) throw new Error(`timeline-metadata.json: HTTP ${r.status}`);
+  return r.json();
+}
+
+// reads the bytes appended to the events file since the last poll. A Range request is used
+// when the server supports it; otherwise the whole file is fetched and sliced.
+async function livePollEvents(){
+  const r=await fetch("timeline-events.jsonl",{cache:"no-store",
+    headers:live.offset>0?{Range:`bytes=${live.offset}-`}:{}});
+  if(r.status===416) return false;   // nothing new
+  if(!r.ok) throw new Error(`timeline-events.jsonl: HTTP ${r.status}`);
+  let buf=new Uint8Array(await r.arrayBuffer());
+  const range=r.status===206?/bytes (\d+)-/.exec(r.headers.get("Content-Range")||""):null;
+  if(range&&+range[1]===live.offset){
+    live.offset+=buf.length;
+  }else{
+    if(buf.length<live.offset) return null;   // the file was recreated: restart from scratch
+    const total=buf.length;
+    buf=buf.subarray(live.offset);
+    live.offset=total;
+  }
+  if(!buf.length) return false;
+  const data=new Uint8Array(live.tail.length+buf.length);
+  data.set(live.tail); data.set(buf,live.tail.length);
+  const lastNl=data.lastIndexOf(10);
+  live.tail=data.slice(lastNl+1);
+  if(lastNl<0) return false;
+  const text=new TextDecoder().decode(data.subarray(0,lastNl));
+  for(const line of text.split("\n")){
+    if(!line.trim()) continue;
+    let ev;
+    try{ ev=JSON.parse(line); }catch(e){ console.warn("Bad event line",line,e); continue; }
+    if(liveEvent(ev)===false) break;   // end of the build
+  }
+  return true;
+}
+
+async function startLive(){
+  d3.select("#headline").text("Waiting for the build…");
+  d3.select("#liveBadge").style("display",null);
+  try{
+    liveReset(await liveFetchMeta());
+  }catch(err){ liveError(err); return; }
+  N_THREADS=1; T1=liveNow()||1e-3; x.domain([T0,T1]);
+  buildAll();
+  let busy=false;
+  async function poll(){
+    if(busy) return;
+    busy=true;
+    try{
+      // a new build (e.g. a re-run or the Maven daemon) replaces the metadata
+      if(Date.now()-live.metaChecked>5000){
+        live.metaChecked=Date.now();
+        const meta=await liveFetchMeta();
+        if(meta.buildId!==live.meta.buildId) liveReset(meta);
+      }
+      let res=await livePollEvents();
+      if(res===null){ liveReset(live.meta); res=await livePollEvents(); }
+      if(res){ live.lastDataAt=Date.now(); liveRender(true); }
+    }catch(err){ console.warn(err); }
+    finally{ busy=false; }
+  }
+  await poll();
+  const timers=[setInterval(poll,LIVE_POLL_MS),
+    setInterval(()=>{ if(!navFrozen()) liveRender(false); },LIVE_TICK_MS)];
+  // the build is over: freeze the page (only reached when it could not reload into the final report)
+  const stopWhenEnded=setInterval(()=>{
+    if(!live.ended) return;
+    timers.concat(stopWhenEnded).forEach(clearInterval);
+    liveRender(true);
+    d3.select("#liveBadge").style("display","none");
+    d3.select("#headline").text(`Build finished in ${fmtTime(T1)} · ${totalGoals} goals`+
+      (live.modules!=null?` in ${live.modules} modules`:""));
+    d3.select("#subline").text("Reload the page to see the final report.");
+  },LIVE_POLL_MS);
+}
+
+function liveError(err){
+  d3.select("#headline").text("Could not load the live build timeline");
+  d3.select("#subline").html(
+    `Serve this directory over HTTP (e.g. <code>python3 -m http.server</code>) — `+
+    `browsers block fetch() on file:// URLs. `+
+    `<span style="color:#b54a3a">${esc(err)}</span>`);
+  console.error(err);
+}
+
 // Prefer build data inlined into this file (self-contained report); a real JSON object
-// starts with "{", whereas the unreplaced placeholder token does not. Otherwise fall
-// back to fetching the sibling build-data.json (timelineJsonReport=true mode).
+// starts with "{", whereas the unreplaced placeholder token does not. The "live" token
+// starts the progressive report. Otherwise fall back to fetching the sibling
+// build-data.json (timelineJsonReport=true mode).
 const inlineDataEl = document.getElementById("buildData");
 const inlineData = inlineDataEl ? inlineDataEl.textContent.trim() : "";
 if (inlineData.charAt(0) === "{") {
   ingest(JSON.parse(inlineData));
+} else if (inlineData === "live") {
+  startLive();
 } else {
   d3.json("build-data.json")
     .then(ingest)
