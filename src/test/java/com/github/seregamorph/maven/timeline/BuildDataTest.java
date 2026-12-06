@@ -29,6 +29,7 @@ class BuildDataTest {
     private static String serializeMetric(Integer dockerContainers, Integer testcontainersContainers) {
         BuildData.Metric metric = new BuildData.Metric(new BigDecimal("1.0"), 1, BigDecimal.TEN, BigDecimal.TEN,
             false, BigDecimal.ONE, BigDecimal.ONE, 10, 5, BigDecimal.ZERO, BigDecimal.ZERO,
+            BigDecimal.ZERO, BigDecimal.ZERO,
             dockerContainers, testcontainersContainers);
         return new String(JsonSerializers.serialize(metric), StandardCharsets.UTF_8);
     }

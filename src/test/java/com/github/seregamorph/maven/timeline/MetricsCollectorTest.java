@@ -42,6 +42,7 @@ class MetricsCollectorTest {
 
     private static BuildData.Metric metric(Integer dockerContainers, Integer testcontainersContainers) {
         return new BuildData.Metric(BigDecimal.ONE, 1, BigDecimal.TEN, BigDecimal.TEN, false, BigDecimal.ONE,
-            BigDecimal.ONE, 10, 5, BigDecimal.ZERO, BigDecimal.ZERO, dockerContainers, testcontainersContainers);
+            BigDecimal.ONE, 10, 5, BigDecimal.ZERO, BigDecimal.ZERO,
+            BigDecimal.ZERO, BigDecimal.ZERO, dockerContainers, testcontainersContainers);
     }
 }

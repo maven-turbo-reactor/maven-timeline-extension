@@ -58,7 +58,7 @@ All times and durations are in seconds since the build start.
     `generate-test-sources`, `test-compile`, `test` (also `integration-test`), `deploy`, `other`.
 - `metrics[]`: sampled every ~250 ms — `t`, `active` (running modules), `heapUsed` / `heapCommitted` (MB), `gc`,
   `processCpu` / `systemCpu` (percent), `totalThreads`, `daemonThreads`, `resolverDownload` / `resolverUpload`
-  (MB/s), `dockerContainers` / `testcontainersContainers` (absent when docker is not tracked or no container ran).
+  (MB/s), `resolverDownloadOps` / `resolverUploadOps` (files completed per second), `dockerContainers` / `testcontainersContainers` (absent when docker is not tracked or no container ran).
 
 Useful analysis: compare `meta.duration` with `meta.serialDuration` to estimate parallelism; long `<prepare>` spans
 point at slow dependency resolution; gaps between tasks on a thread or low `active` values show reactor bottlenecks

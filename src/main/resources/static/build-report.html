@@ -109,7 +109,7 @@
   <div class="panel"><div class="panel-title">Live threads (total / daemon)</div><div id="threads"></div></div>
   <div class="panel" id="dockerPanel" style="display:none"><div class="panel-title">Docker containers (total / Testcontainers)</div><div id="docker"></div></div>
   <div class="panel"><div class="panel-title">Heap memory (used / committed / GC triggered)</div><div id="heap"></div></div>
-  <div class="panel"><div class="panel-title">Resolver I/O (MB/s)</div><div id="resolverIo"></div></div>
+  <div class="panel"><div class="panel-title">Resolver I/O (MB/s / op/s — files downloaded / uploaded)</div><div id="resolverIo"></div><div id="resolverOps"></div></div>
   <div class="panel">
     <div class="panel-head">
       <span class="panel-title">Slowest goals — total time by goal name</span>
@@ -642,6 +642,9 @@ function buildAll(){
   charts.push(buildMetric("resolverIo",{height:64,unit:" MB/s",fmtY:v=>(+v).toFixed(2).replace(/\.00$/,""),series:[
     {key:"resolverDownload",label:"download",color:"#2f8f6b",fill:"#46b289",fillOpacity:0.4},
     {key:"resolverUpload",label:"upload",color:"#b07cc6",fill:"#c79ad8",fillOpacity:0.4}]}));
+  charts.push(buildMetric("resolverOps",{height:64,unit:" op/s",fmtY:v=>(+v).toFixed(1).replace(/\.0$/,""),series:[
+    {key:"resolverDownloadOps",label:"download",color:"#1d6b4e",fill:"#2f8f6b",fillOpacity:0.5},
+    {key:"resolverUploadOps",label:"upload",color:"#7e4a98",fill:"#9a68b3",fillOpacity:0.5}]}));
   charts.push(buildMetric("cpu",{height:64,unit:"%",yMax:100,series:[
     {key:"systemCpu",label:"system",color:"#a0863a",fill:"#d8b85a",fillOpacity:0.35},
     {key:"processCpu",label:"process",color:"#444b53",fill:"#6b7480",fillOpacity:0.5}]}));

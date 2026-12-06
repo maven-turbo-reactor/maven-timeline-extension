@@ -246,6 +246,9 @@ public final class BuildData {
         // computed as a post-processing step from recorded transfer intervals, hence mutable
         private BigDecimal resolverDownload;
         private BigDecimal resolverUpload;
+        // files completed per second, computed together with the MB/s rates
+        private BigDecimal resolverDownloadOps;
+        private BigDecimal resolverUploadOps;
         // running docker containers (all / created by Testcontainers), null if docker is not tracked
         @Nullable
         private Integer dockerContainers;
@@ -265,6 +268,8 @@ public final class BuildData {
             @JsonProperty("daemonThreads") int daemonThreads,
             @JsonProperty("resolverDownload") BigDecimal resolverDownload,
             @JsonProperty("resolverUpload") BigDecimal resolverUpload,
+            @JsonProperty("resolverDownloadOps") BigDecimal resolverDownloadOps,
+            @JsonProperty("resolverUploadOps") BigDecimal resolverUploadOps,
             @JsonProperty("dockerContainers") @Nullable Integer dockerContainers,
             @JsonProperty("testcontainersContainers") @Nullable Integer testcontainersContainers
         ) {
@@ -279,6 +284,8 @@ public final class BuildData {
             this.daemonThreads = daemonThreads;
             this.resolverDownload = resolverDownload;
             this.resolverUpload = resolverUpload;
+            this.resolverDownloadOps = resolverDownloadOps;
+            this.resolverUploadOps = resolverUploadOps;
             this.dockerContainers = dockerContainers;
             this.testcontainersContainers = testcontainersContainers;
         }
@@ -337,6 +344,22 @@ public final class BuildData {
 
         public void setResolverUpload(BigDecimal resolverUpload) {
             this.resolverUpload = resolverUpload;
+        }
+
+        public BigDecimal getResolverDownloadOps() {
+            return resolverDownloadOps;
+        }
+
+        public void setResolverDownloadOps(BigDecimal resolverDownloadOps) {
+            this.resolverDownloadOps = resolverDownloadOps;
+        }
+
+        public BigDecimal getResolverUploadOps() {
+            return resolverUploadOps;
+        }
+
+        public void setResolverUploadOps(BigDecimal resolverUploadOps) {
+            this.resolverUploadOps = resolverUploadOps;
         }
 
         /**

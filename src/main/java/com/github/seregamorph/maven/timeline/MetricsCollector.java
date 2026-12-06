@@ -134,6 +134,8 @@ public class MetricsCollector {
             daemonThreads,
             BigDecimal.ZERO.setScale(3, RoundingMode.HALF_UP),
             BigDecimal.ZERO.setScale(3, RoundingMode.HALF_UP),
+            BigDecimal.ZERO.setScale(2, RoundingMode.HALF_UP),
+            BigDecimal.ZERO.setScale(2, RoundingMode.HALF_UP),
             docker == null ? null : docker.total,
             docker == null ? null : docker.testcontainers
         );
@@ -201,6 +203,9 @@ public class MetricsCollector {
      * contributes to that window in proportion to how much of its duration overlaps it, so
      * a long download reads as a sustained plateau at its average throughput rather than a
      * single momentary spike in the window where it completed.
+     *
+     * <p>Also fills the download/upload op/s: the number of files whose transfer completed
+     * in each window, divided by the window length.
      */
     private void fillResolverRates(List<BuildData.Metric> metrics, List<ResolverIoStats.Transfer> transfers) {
         int n = metrics.size();
@@ -211,16 +216,22 @@ public class MetricsCollector {
         }
         double[] downloadBytes = new double[n];
         double[] uploadBytes = new double[n];
+        double[] downloadOps = new double[n];
+        double[] uploadOps = new double[n];
         for (ResolverIoStats.Transfer transfer : transfers) {
             double start = fromStart(transfer.startNanos).doubleValue();
             double finish = fromStart(transfer.finishNanos).doubleValue();
             double[] bucket = transfer.upload ? uploadBytes : downloadBytes;
             distribute(times, bucket, start, finish, transfer.bytes);
+            // a file counts once, in the window where its transfer completed
+            distribute(times, transfer.upload ? uploadOps : downloadOps, finish, finish, 1L);
         }
         for (int i = 0; i < n; i++) {
             double windowSeconds = i == 0 ? 0d : times[i] - times[i - 1];
             metrics.get(i).setResolverDownload(megabytesPerSecond(downloadBytes[i], windowSeconds));
             metrics.get(i).setResolverUpload(megabytesPerSecond(uploadBytes[i], windowSeconds));
+            metrics.get(i).setResolverDownloadOps(perSecond(downloadOps[i], windowSeconds));
+            metrics.get(i).setResolverUploadOps(perSecond(uploadOps[i], windowSeconds));
         }
     }
 
@@ -266,6 +277,13 @@ public class MetricsCollector {
         }
         double megabytesPerSecond = bytes / (1024d * 1024d) / seconds;
         return BigDecimal.valueOf(megabytesPerSecond).setScale(3, RoundingMode.HALF_UP);
+    }
+
+    private static BigDecimal perSecond(double count, double seconds) {
+        if (count <= 0d || seconds <= 0d) {
+            return BigDecimal.ZERO.setScale(2, RoundingMode.HALF_UP);
+        }
+        return BigDecimal.valueOf(count / seconds).setScale(2, RoundingMode.HALF_UP);
     }
 
     private static BigDecimal cpuPercent(double cpuLoad) {
