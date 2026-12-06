@@ -9,7 +9,7 @@
     </parent>
 
     <artifactId>maven-timeline-extension</artifactId>
-    <version>1.1-SNAPSHOT</version>
+    <version>1.1</version>
     <packaging>jar</packaging>
     <name>maven-timeline-extension</name>
     <description>
