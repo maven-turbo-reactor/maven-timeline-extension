@@ -72,7 +72,8 @@ rejects foreign `Host` headers. `afterSessionEnd` writes the regular `target/tim
 `LiveReportServer.finish()` appends `end` and stops the server — its dispatcher thread is non-daemon, so it must
 always be stopped. The page freezes on `end` or once the server stops answering, showing the final report path.
 New or changed events must be mirrored in the page JS (`liveEvent`). Live metric samples carry approximate resolver
-rates; the final report recomputes them.
+rates (trailing 1 s window); the final report recomputes them (transfers spread over their intervals, then averaged
+over a centered 1 s window, `MetricsCollector.RESOLVER_WINDOW_SECONDS`).
 
 `docs/` is the GitHub Pages site (`index.html` landing page, `build-report.html` sample report, `timeline.png`); it is a
 separately updated copy, not generated from the resource.

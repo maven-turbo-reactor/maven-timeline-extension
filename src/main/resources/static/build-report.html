@@ -574,7 +574,7 @@ function buildMetric(id,opts){
     drawY();
     xAxisG.call(d3.axisBottom(xz).ticks(10).tickFormat(fmtAxisZoomed()));
     opts.series.forEach((s,i)=>{
-      const area=d3.area().x(m=>xz(m.t)).y0(innerH).y1(m=>y(val(m,s.key)));
+      const area=d3.area().curve(d3.curveMonotoneX).x(m=>xz(m.t)).y0(innerH).y1(m=>y(val(m,s.key)));
       paths[i].attr("d",area(metrics));
     });
     if(opts.gcMarkers){

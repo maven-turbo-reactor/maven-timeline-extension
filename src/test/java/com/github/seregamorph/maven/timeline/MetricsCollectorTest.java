@@ -10,6 +10,54 @@ import org.junit.jupiter.api.Test;
 
 class MetricsCollectorTest {
 
+    private static double[] uniformTimes(int n, double step) {
+        double[] times = new double[n];
+        for (int i = 0; i < n; i++) {
+            times[i] = i * step;
+        }
+        return times;
+    }
+
+    @Test
+    public void shouldKeepConstantRate() {
+        double[] times = uniformTimes(20, 0.25d);
+        double[] amounts = new double[20];
+        Arrays.fill(amounts, 1, 20, 1d);
+        double[] rates = MetricsCollector.centeredRates(times, amounts, 1d);
+        assertEquals(0d, rates[0], 1e-9);
+        for (int i = 1; i < 20; i++) {
+            // one file per 250 ms, including the clipped edges
+            assertEquals(4d, rates[i], 1e-9);
+        }
+    }
+
+    @Test
+    public void shouldSpreadSpikeOverWindowPreservingTotal() {
+        double[] times = uniformTimes(21, 0.25d);
+        double[] amounts = new double[21];
+        amounts[10] = 1d;
+        double[] rates = MetricsCollector.centeredRates(times, amounts, 1d);
+        // instead of 4 op/s within one sample, the file reads as 1 op/s over a 1 s window
+        assertEquals(1d, rates[10], 1e-9);
+        assertEquals(1d, rates[9], 1e-9);
+        assertEquals(1d, rates[11], 1e-9);
+        assertEquals(0.5d, rates[8], 1e-9);
+        assertEquals(0.5d, rates[12], 1e-9);
+        assertEquals(0d, rates[7], 1e-9);
+        assertEquals(0d, rates[13], 1e-9);
+        double total = 0d;
+        for (int i = 1; i < 21; i++) {
+            total += rates[i] * (times[i] - times[i - 1]);
+        }
+        assertEquals(1d, total, 1e-9);
+    }
+
+    @Test
+    public void shouldHandleSingleWindow() {
+        double[] rates = MetricsCollector.centeredRates(new double[] {0d, 0.5d}, new double[] {0d, 2d}, 1d);
+        assertEquals(4d, rates[1], 1e-9);
+    }
+
     @Test
     public void shouldBackFillContainersRunningBeforeFirstPoll() {
         List<BuildData.Metric> metrics = Arrays.asList(

@@ -7,6 +7,7 @@ import java.lang.management.MemoryMXBean;
 import java.lang.management.ThreadMXBean;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -23,6 +24,12 @@ public class MetricsCollector {
     private static final Logger LOGGER = LoggerFactory.getLogger(MetricsCollector.class);
 
     private static final long CYCLE_INTERVAL_MS = 250L;
+
+    /**
+     * Resolver I/O rates are averaged over this window (centered in the final report, trailing in the live one), as
+     * a single file completed within one 250 ms sample would otherwise read as a sharp 4 op/s spike.
+     */
+    static final double RESOLVER_WINDOW_SECONDS = 1.0d;
 
     private final AtomicInteger activeTasks = new AtomicInteger(0);
     private final List<BuildData.Metric> metrics = new ArrayList<>();
@@ -64,6 +71,9 @@ public class MetricsCollector {
     private int liveTransfersSeen = 0;
     // @GuardedBy("metrics")
     private double liveLastT = 0d;
+    // recent raw live bins {duration, downloadBytes, uploadBytes, downloadOps, uploadOps} covering the trailing window
+    // @GuardedBy("metrics")
+    private final ArrayDeque<double[]> liveBins = new ArrayDeque<>();
 
     public MetricsCollector(
         ResolverIoStats resolverIoStats,
@@ -118,9 +128,9 @@ public class MetricsCollector {
     }
 
     /**
-     * Passes the sample to the listener with approximate resolver rates: the transfers completed since the previous
-     * sample, divided by the window. The final report spreads them over the transfer intervals instead (see
-     * {@link #fillResolverRates}), overwriting these values.
+     * Passes the sample to the listener with approximate resolver rates: the transfers completed within the trailing
+     * {@link #RESOLVER_WINDOW_SECONDS} window, divided by its length. The final report spreads them over the transfer
+     * intervals and uses a centered window instead (see {@link #fillResolverRates}), overwriting these values.
      */
     private void notifyListener(BuildData.Metric metric) {
         if (listener == null) {
@@ -145,10 +155,26 @@ public class MetricsCollector {
                     downloadOps++;
                 }
             }
-            metric.setResolverDownload(megabytesPerSecond(downloadBytes, windowSeconds));
-            metric.setResolverUpload(megabytesPerSecond(uploadBytes, windowSeconds));
-            metric.setResolverDownloadOps(perSecond(downloadOps, windowSeconds));
-            metric.setResolverUploadOps(perSecond(uploadOps, windowSeconds));
+            if (windowSeconds > 0d) {
+                liveBins.addLast(new double[] {windowSeconds, downloadBytes, uploadBytes, downloadOps, uploadOps});
+            }
+            double[] sum = new double[5];
+            for (double[] bin : liveBins) {
+                for (int k = 0; k < sum.length; k++) {
+                    sum[k] += bin[k];
+                }
+            }
+            // keep just enough bins to cover the trailing window
+            while (liveBins.size() > 1 && sum[0] - liveBins.peekFirst()[0] >= RESOLVER_WINDOW_SECONDS) {
+                double[] head = liveBins.removeFirst();
+                for (int k = 0; k < sum.length; k++) {
+                    sum[k] -= head[k];
+                }
+            }
+            metric.setResolverDownload(megabytesPerSecond(sum[1], sum[0]));
+            metric.setResolverUpload(megabytesPerSecond(sum[2], sum[0]));
+            metric.setResolverDownloadOps(perSecond(sum[3], sum[0]));
+            metric.setResolverUploadOps(perSecond(sum[4], sum[0]));
             listener.accept(metric);
         } catch (RuntimeException e) {
             LOGGER.debug("Error while publishing metric: {}", e.toString());
@@ -269,6 +295,9 @@ public class MetricsCollector {
      *
      * <p>Also fills the download/upload op/s: the number of files whose transfer completed
      * in each window, divided by the window length.
+     *
+     * <p>The per-sample amounts are then averaged over a centered {@link #RESOLVER_WINDOW_SECONDS}
+     * window (see {@link #centeredRates}), so the charts don't jump between adjacent samples.
      */
     private void fillResolverRates(List<BuildData.Metric> metrics, List<ResolverIoStats.Transfer> transfers) {
         int n = metrics.size();
@@ -289,13 +318,52 @@ public class MetricsCollector {
             // a file counts once, in the window where its transfer completed
             distribute(times, transfer.upload ? uploadOps : downloadOps, finish, finish, 1L);
         }
+        double[] downloadRates = centeredRates(times, downloadBytes, RESOLVER_WINDOW_SECONDS);
+        double[] uploadRates = centeredRates(times, uploadBytes, RESOLVER_WINDOW_SECONDS);
+        double[] downloadOpsRates = centeredRates(times, downloadOps, RESOLVER_WINDOW_SECONDS);
+        double[] uploadOpsRates = centeredRates(times, uploadOps, RESOLVER_WINDOW_SECONDS);
         for (int i = 0; i < n; i++) {
-            double windowSeconds = i == 0 ? 0d : times[i] - times[i - 1];
-            metrics.get(i).setResolverDownload(megabytesPerSecond(downloadBytes[i], windowSeconds));
-            metrics.get(i).setResolverUpload(megabytesPerSecond(uploadBytes[i], windowSeconds));
-            metrics.get(i).setResolverDownloadOps(perSecond(downloadOps[i], windowSeconds));
-            metrics.get(i).setResolverUploadOps(perSecond(uploadOps[i], windowSeconds));
+            // the rates are already per second
+            metrics.get(i).setResolverDownload(megabytesPerSecond(downloadRates[i], 1d));
+            metrics.get(i).setResolverUpload(megabytesPerSecond(uploadRates[i], 1d));
+            metrics.get(i).setResolverDownloadOps(perSecond(downloadOpsRates[i], 1d));
+            metrics.get(i).setResolverUploadOps(perSecond(uploadOpsRates[i], 1d));
         }
+    }
+
+    /**
+     * Converts the per-sample {@code amounts} accumulated in the windows {@code (times[i-1], times[i]]} into rates
+     * per second averaged over a window of {@code windowSeconds} centered on each sample window. Every amount is
+     * assumed to be spread uniformly within its own window, so a neighbor contributes in proportion to its overlap
+     * with the averaging window. Near the build edges the averaging window is clipped, and the sum is divided by the
+     * covered duration rather than the full window, so the edges are not diluted. The first sample has no window
+     * and gets a zero rate.
+     */
+    static double[] centeredRates(double[] times, double[] amounts, double windowSeconds) {
+        int n = times.length;
+        double[] rates = new double[n];
+        double half = windowSeconds / 2d;
+        for (int i = 1; i < n; i++) {
+            double center = (times[i - 1] + times[i]) / 2d;
+            double from = center - half;
+            double to = center + half;
+            int lo = i;
+            while (lo > 1 && times[lo - 1] > from) {
+                lo--;
+            }
+            double amount = 0d;
+            double covered = 0d;
+            for (int j = lo; j < n && times[j - 1] < to; j++) {
+                double length = times[j] - times[j - 1];
+                double overlap = Math.min(to, times[j]) - Math.max(from, times[j - 1]);
+                if (length > 0d && overlap > 0d) {
+                    amount += amounts[j] * overlap / length;
+                    covered += overlap;
+                }
+            }
+            rates[i] = covered > 0d ? amount / covered : 0d;
+        }
+        return rates;
     }
 
     /**
