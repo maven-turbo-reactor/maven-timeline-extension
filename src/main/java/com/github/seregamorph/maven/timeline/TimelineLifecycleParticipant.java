@@ -1,6 +1,8 @@
 package com.github.seregamorph.maven.timeline;
 
 import java.io.File;
+import java.io.IOException;
+import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
 import java.util.Locale;
 import javax.annotation.Nullable;
@@ -36,12 +38,21 @@ public class TimelineLifecycleParticipant extends AbstractMavenLifecycleParticip
     static final String DOCKER_PROPERTY = "timelineDocker";
 
     /**
-     * When set to {@code true} (as a system or user property), the report is progressive: {@code build-report.html}
-     * is written at the build start and shows the build in progress, polling the events appended to
-     * {@code timeline-events.jsonl} (so it must be served over HTTP). When the build is over, it is replaced with
-     * the regular report.
+     * When set to {@code true} (as a system or user property), the build can be watched while it is running: an
+     * embedded HTTP server on the loopback interface serves the live report, which polls the build events. The
+     * server is stopped when the build is over; the regular report is generated as usual.
      */
     static final String LIVE_PROPERTY = "timelineLive";
+
+    /**
+     * Port of the live report server (system or user property), an ephemeral one by default.
+     */
+    static final String LIVE_PORT_PROPERTY = "timelineLivePort";
+
+    /**
+     * When set to {@code true} (as a system or user property), the live report is opened in the default browser.
+     */
+    static final String LIVE_OPEN_PROPERTY = "timelineLiveOpen";
 
     private static final String REPORT_TEMPLATE = "static/build-report.html";
     private static final String D3_SCRIPT = "static/d3.min.js";
@@ -73,19 +84,17 @@ public class TimelineLifecycleParticipant extends AbstractMavenLifecycleParticip
         } else {
             logger.info("Starting build timeline metrics gathering");
             boolean trackDocker = !"false".equals(MavenPropertyUtils.getProperty(session, DOCKER_PROPERTY));
-            LiveReportWriter liveWriter = null;
+            LiveReportServer liveServer = null;
             if (MavenPropertyUtils.isTrue(MavenPropertyUtils.getProperty(session, LIVE_PROPERTY))) {
-                liveWriter = new LiveReportWriter(getLiveTimelineDir(session),
-                    renderReport(LIVE_TOKEN).getBytes(StandardCharsets.UTF_8),
-                    // the build time origin of the page: TimelineHelper.init() is right after
-                    System.currentTimeMillis(),
-                    session.getRequest() == null ? null : session.getRequest().getBuilderId());
+                liveServer = startLiveServer(session);
             }
-            this.timelineHelper.init(trackDocker, liveWriter);
-            if (liveWriter != null) {
-                liveWriter.start();
-                logger.info("Live build timeline at {} (serve the directory over HTTP to watch it)",
-                    liveWriter.getReportFile());
+            this.timelineHelper.init(trackDocker, liveServer);
+            if (liveServer != null) {
+                String url = liveServer.getUrl();
+                logger.info("Live build timeline at {}", url);
+                if (MavenPropertyUtils.isTrue(MavenPropertyUtils.getProperty(session, LIVE_OPEN_PROPERTY))) {
+                    BrowserLauncher.open(url);
+                }
             }
         }
     }
@@ -110,10 +119,23 @@ public class TimelineLifecycleParticipant extends AbstractMavenLifecycleParticip
             // Return to reinsure avoiding failure
             return;
         }
-        BuildData buildData = timelineHelper.complete(session);
+        LiveReportServer liveServer = timelineHelper.getLiveServer();
+        BigDecimal duration = null;
+        try {
+            BuildData buildData = timelineHelper.complete(session);
+            duration = buildData.getMeta().getDuration();
+            writeReport(session, buildData);
+        } finally {
+            if (liveServer != null) {
+                // signals the end to the live page (if it polls in time) and stops the server
+                liveServer.finish(duration);
+            }
+        }
+    }
+
+    private void writeReport(MavenSession session, BuildData buildData) {
         File timelineDir = getTimelineDir(session);
         timelineDir.mkdirs();
-        LiveReportWriter liveWriter = timelineHelper.getLiveWriter();
 
         String json = new String(JsonSerializers.serialize(buildData), StandardCharsets.UTF_8);
         File buildReportHtmlFile = new File(timelineDir, "build-report.html");
@@ -130,31 +152,34 @@ public class TimelineLifecycleParticipant extends AbstractMavenLifecycleParticip
             MoreFileUtils.write(buildReportHtmlFile, renderReport(json).getBytes(StandardCharsets.UTF_8));
         }
         logger.info("Build timeline report generated at {}", buildReportHtmlFile);
-        if (liveWriter != null) {
-            // replaces the live page with the self-contained report and then signals the end, so the polling
-            // page reloads into the final report
-            liveWriter.finish(buildData.getMeta().getDuration(),
-                renderReport(json).getBytes(StandardCharsets.UTF_8));
+    }
+
+    @Nullable
+    private LiveReportServer startLiveServer(MavenSession session) {
+        String portValue = MavenPropertyUtils.getProperty(session, LIVE_PORT_PROPERTY);
+        LiveReportServer liveServer = null;
+        try {
+            int port = portValue == null || portValue.trim().isEmpty() ? 0 : Integer.parseInt(portValue.trim());
+            liveServer = new LiveReportServer(renderReport(LIVE_TOKEN).getBytes(StandardCharsets.UTF_8),
+                // the build time origin of the page: TimelineHelper.init() is right after
+                System.currentTimeMillis(),
+                session.getRequest() == null ? null : session.getRequest().getBuilderId(),
+                new File(getTimelineDir(session), "build-report.html").getAbsolutePath());
+            liveServer.start(port);
+            return liveServer;
+        } catch (IOException | RuntimeException | LinkageError e) {
+            // port busy, invalid port, or the JDK HTTP server is not available
+            logger.warn("Failed to start the live build timeline server: {}", e.toString());
+            if (liveServer != null) {
+                liveServer.stop();
+            }
+            return null;
         }
     }
 
     private static File getTimelineDir(MavenSession session) {
         File targetDir = new File(session.getExecutionRootDirectory(), "target");
         return new File(targetDir, "timeline");
-    }
-
-    /**
-     * The live report goes to {@code .mvn/target/timeline} of the root project rather than to
-     * {@code target/timeline}, which is deleted by the {@code clean} of the root module while the build is running.
-     */
-    private static File getLiveTimelineDir(MavenSession session) {
-        File rootDir = session.getRequest() == null ? null : session.getRequest().getMultiModuleProjectDirectory();
-        if (rootDir == null) {
-            rootDir = new File(session.getExecutionRootDirectory());
-        }
-        File mvnTargetDir = new File(new File(rootDir, ".mvn"), "target");
-        LiveReportWriter.ensureGitIgnore(mvnTargetDir);
-        return new File(mvnTargetDir, "timeline");
     }
 
     /**

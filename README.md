@@ -20,18 +20,16 @@ The report uses inline scripts, so a Content Security Policy must allow them for
 
 **Privacy:** all collected data stays local. The extension does not send any telemetry or build data anywhere — it
 only writes the report files under `target/timeline/`, and the report itself makes no network requests (in the live
-mode below it only fetches the sibling data files from the same directory).
+mode below the page only polls the build's own server on `localhost`).
 
 ### Live (progressive) report
-Run the build with `-DtimelineLive=true` to watch it while it is running. The live report
-`.mvn/target/timeline/build-report.html` (under the root project, so `mvn clean` does not delete it; a `.gitignore`
-is created in `.mvn/target`) is written at the very beginning of the build, and it polls the build events which are
-appended to `timeline-events.jsonl` (along with the fixed `timeline-metadata.json`) in the same directory. The
-timeline grows as the build goes, the running goals pulse. Browsers block such requests for pages opened as
-`file://`, so the directory should be served over HTTP, e.g. open the report via the IntelliJ IDEA built-in web
-server, or run `python3 -m http.server -d .mvn/target/timeline`. When the build is over, the regular self-contained
-`target/timeline/build-report.html` is generated as usual, the live page is replaced with the same report and the
-open page reloads into it.
+Run the build with `-DtimelineLive=true` to watch it while it is running. The extension starts a small embedded
+HTTP server (the JDK built-in one, bound to the loopback interface only) and logs its URL at the very beginning of
+the build, e.g. `Live build timeline at http://localhost:52817/`. Add `-DtimelineLiveOpen=true` to open it in the
+default browser automatically, and `-DtimelineLivePort=7337` to use a fixed port instead of an ephemeral one. The
+timeline grows as the build goes, the running goals pulse. Nothing is written to disk for the live view. When the
+build is over, the regular self-contained `target/timeline/build-report.html` is generated as usual and the server
+is stopped; the open page freezes and shows the path of the final report.
 
 To set up the extension add to `.mvn/extensions.xml` in the root of the project
 ```xml

@@ -910,12 +910,13 @@ function ingest(data){
 }
 
 /* ====================== live (progressive) report ======================
-   With -DtimelineLive=true the extension writes this page at the build start with the
-   "live" token instead of the build data. The page then polls the sibling files:
-   timeline-metadata.json (fixed: build id and start time) and timeline-events.jsonl
-   (one event per line, appended during the build). Running goals are rendered up to
-   "now" and pulse. On the "end" event the page reloads: by then the extension has
-   replaced it with the regular self-contained report. */
+   With -DtimelineLive=true the extension serves this page from an embedded HTTP server
+   (loopback only) with the "live" token instead of the build data. The page then polls
+   timeline-metadata.json (fixed: build id, start time, path of the final report) and
+   timeline-events.jsonl (one event per line, appended during the build). Running goals
+   are rendered up to "now" and pulse. The server is stopped when the build is over: the
+   page freezes on the "end" event, or when the server stops answering, and points to the
+   final report file. */
 const LIVE_POLL_MS=1000, LIVE_TICK_MS=250, LIVE_STALE_MS=15000;
 const live={meta:null, offset:0, tail:new Uint8Array(0), done:[], active:new Map(), seq:0,
   modules:null, builder:null, lastT:0, lastDataAt:Date.now(), threads:0, metaChecked:0};
@@ -923,7 +924,7 @@ const liveNow=()=>live.endT!=null?live.endT:Math.max(live.lastT,(Date.now()-live
 
 function liveReset(meta){
   live.meta=meta; live.offset=0; live.tail=new Uint8Array(0); live.done=[]; live.active.clear();
-  live.modules=null; live.builder=meta.builder; live.ended=false; live.endT=null; live.lastT=0; live.threads=0; live.lastDataAt=Date.now();
+  live.modules=null; live.builder=meta.builder; live.ended=false; live.stopped=false; live.endT=null; live.lastT=0; live.threads=0; live.lastDataAt=Date.now();
   metrics=[]; goals=[]; N_THREADS=0;
 }
 
@@ -953,16 +954,9 @@ function liveEvent(ev){
       const m=Object.assign({},ev); delete m.e;
       metrics.push(m);
       break;}
-    case "end":{
-      // the final report has been written over this page. Reload only once per build: if this
-      // page is still the live one after the reload (the final write failed), stay put instead
-      // of reloading in a loop
-      const key="timelineLiveReloaded:"+live.meta.buildId;
-      let reloaded=false;
-      try{ reloaded=sessionStorage.getItem(key)!=null; sessionStorage.setItem(key,"1"); }catch(e){}
+    case "end":
       live.ended=true; live.endT=+ev.t;
-      if(!reloaded) location.reload();
-      return false;}
+      return false;
   }
   return true;
 }
@@ -1023,19 +1017,30 @@ function liveHeader(){
       `${failed.length>1?` (+${failed.length-1} more)`:""}</span>`:""));
 }
 
+// fetch() of a live resource; a network error or an unexpected status means the live server
+// is gone (the build is over), the error is flagged with liveStopped
+async function liveFetch(url,opts,okStatuses){
+  let r;
+  try{ r=await fetch(url,Object.assign({cache:"no-store"},opts)); }
+  catch(e){ e.liveStopped=true; throw e; }
+  if(!r.ok&&!(okStatuses||[]).includes(r.status)){
+    const e=new Error(`${url}: HTTP ${r.status}`);
+    e.liveStopped=true;
+    throw e;
+  }
+  return r;
+}
+
 async function liveFetchMeta(){
-  const r=await fetch("timeline-metadata.json",{cache:"no-store"});
-  if(!r.ok) throw new Error(`timeline-metadata.json: HTTP ${r.status}`);
-  return r.json();
+  return (await liveFetch("timeline-metadata.json")).json();
 }
 
 // reads the bytes appended to the events file since the last poll. A Range request is used
 // when the server supports it; otherwise the whole file is fetched and sliced.
 async function livePollEvents(){
-  const r=await fetch("timeline-events.jsonl",{cache:"no-store",
-    headers:live.offset>0?{Range:`bytes=${live.offset}-`}:{}});
+  const r=await liveFetch("timeline-events.jsonl",
+    {headers:live.offset>0?{Range:`bytes=${live.offset}-`}:{}},[416]);
   if(r.status===416) return false;   // nothing new
-  if(!r.ok) throw new Error(`timeline-events.jsonl: HTTP ${r.status}`);
   let buf=new Uint8Array(await r.arrayBuffer());
   const range=r.status===206?/bytes (\d+)-/.exec(r.headers.get("Content-Range")||""):null;
   if(range&&+range[1]===live.offset){
@@ -1084,29 +1089,40 @@ async function startLive(){
       let res=await livePollEvents();
       if(res===null){ liveReset(live.meta); res=await livePollEvents(); }
       if(res){ live.lastDataAt=Date.now(); liveRender(true); }
-    }catch(err){ console.warn(err); }
+    }catch(err){
+      // the server is gone: the build is over (it is stopped right after the final report is written)
+      console.warn(err);
+      if(err&&err.liveStopped) live.stopped=true;
+    }
     finally{ busy=false; }
   }
   await poll();
   const timers=[setInterval(poll,LIVE_POLL_MS),
     setInterval(()=>{ if(!navFrozen()) liveRender(false); },LIVE_TICK_MS)];
-  // the build is over: freeze the page (only reached when it could not reload into the final report)
+  // the build is over (or the server stopped answering): freeze the page
   const stopWhenEnded=setInterval(()=>{
-    if(!live.ended) return;
+    if(!live.ended&&!live.stopped) return;
     timers.concat(stopWhenEnded).forEach(clearInterval);
+    if(!live.ended){
+      // no "end" event seen: the running goals stay as they were last seen
+      live.endT=live.lastT;
+      live.active.clear();
+    }
     liveRender(true);
     d3.select("#liveBadge").style("display","none");
-    d3.select("#headline").text(`Build finished in ${fmtTime(T1)} · ${totalGoals} goals`+
-      (live.modules!=null?` in ${live.modules} modules`:""));
-    d3.select("#subline").text("Reload the page to see the final report.");
+    d3.select("#headline").text((live.ended?`Build finished in ${fmtTime(T1)}`:"Live build timeline stopped")+
+      ` · ${totalGoals} goals`+(live.modules!=null?` in ${live.modules} modules`:""));
+    d3.select("#subline").html(live.meta.report
+      ?`The live server has stopped. Final report: <code>${esc(live.meta.report)}</code>`
+      :"The live server has stopped.");
   },LIVE_POLL_MS);
 }
 
 function liveError(err){
   d3.select("#headline").text("Could not load the live build timeline");
   d3.select("#subline").html(
-    `Serve this directory over HTTP (e.g. <code>python3 -m http.server</code>) — `+
-    `browsers block fetch() on file:// URLs. `+
+    `The build has finished or its live server is not running (the page is served by the build `+
+    `itself with <code>-DtimelineLive=true</code>). `+
     `<span style="color:#b54a3a">${esc(err)}</span>`);
   console.error(err);
 }

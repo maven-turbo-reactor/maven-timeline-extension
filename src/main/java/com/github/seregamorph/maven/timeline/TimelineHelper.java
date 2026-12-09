@@ -51,7 +51,7 @@ public class TimelineHelper {
      * Writer of the progressive report, null unless enabled with {@code -DtimelineLive=true}.
      */
     @Nullable
-    private volatile LiveReportWriter liveWriter;
+    private volatile LiveReportServer liveServer;
     /**
      * Artifact ids shared by several modules of the reactor, see {@link #getDuplicateArtifactIds}.
      */
@@ -149,15 +149,20 @@ public class TimelineHelper {
         init(trackDocker, null);
     }
 
-    void init(boolean trackDocker, @Nullable LiveReportWriter liveWriter) {
+    void init(boolean trackDocker, @Nullable LiveReportServer liveServer) {
         resolverIoStats.reset();
 
         startNanos = System.nanoTime();
-        this.liveWriter = liveWriter;
+        LiveReportServer previousLiveServer = this.liveServer;
+        if (previousLiveServer != null && previousLiveServer != liveServer) {
+            // Maven daemon: the previous build did not complete (afterSessionEnd was not called)
+            previousLiveServer.stop();
+        }
+        this.liveServer = liveServer;
         duplicateArtifactIds = Collections.emptySet();
         DockerContainersCollector dockerContainersCollector = trackDocker ? new DockerContainersCollector() : null;
         metricsCollector = new MetricsCollector(resolverIoStats, dockerContainersCollector,
-            liveWriter == null ? null : metric -> liveWriter.emit("metric", Collections.emptyMap(), metric),
+            liveServer == null ? null : metric -> liveServer.emit("metric", Collections.emptyMap(), metric),
             startNanos);
         // reset state to be maven daemon compatible
         workerThreadCounter = new AtomicInteger();
@@ -174,8 +179,8 @@ public class TimelineHelper {
     }
 
     @Nullable
-    LiveReportWriter getLiveWriter() {
-        return liveWriter;
+    LiveReportServer getLiveServer() {
+        return liveServer;
     }
 
     /**
@@ -183,12 +188,12 @@ public class TimelineHelper {
      */
     void onProjectsRead(MavenSession session) {
         duplicateArtifactIds = getDuplicateArtifactIds(session);
-        LiveReportWriter liveWriter = this.liveWriter;
-        if (liveWriter != null) {
+        LiveReportServer liveServer = this.liveServer;
+        if (liveServer != null) {
             Map<String, Object> fields = new LinkedHashMap<>();
             fields.put("modules", session.getProjects().size());
             fields.put("builder", session.getRequest() == null ? null : session.getRequest().getBuilderId());
-            liveWriter.emit("session", fields);
+            liveServer.emit("session", fields);
         }
     }
 
@@ -199,7 +204,7 @@ public class TimelineHelper {
         // the project may be built by several threads (Maven 4 concurrent builder), so the entry of this one
         // is only a placeholder, it is dropped in complete() if the thread did not execute any goal of the project
         getModuleData(event.getProject());
-        if (liveWriter != null) {
+        if (liveServer != null) {
             long prepareStart = Math.max(projectData.startedNanos, lastFinishedNanos.get()[0]);
             emitStarted(event.getProject(), PREPARE_GOAL, PREPARE_GOAL, null, prepareStart);
         }
@@ -237,7 +242,7 @@ public class TimelineHelper {
                 prepareStart, prepareStart, now, true));
         }
         moduleData.startedGoal = new StartedGoal(startedGoalNanos);
-        if (liveWriter != null) {
+        if (liveServer != null) {
             MojoExecution mojoExecution = executionEvent.getMojoExecution();
             emitStarted(executionEvent.getProject(), goalName(mojoExecution),
                 goalType(MojoUtils.getMojoPhase(mojoExecution)), mojoExecution.getLifecyclePhase(),
@@ -297,16 +302,16 @@ public class TimelineHelper {
 
     private void addCompleteGoal(MavenProject project, ModuleData moduleData, CompleteGoal completeGoal) {
         moduleData.completeGoals.add(completeGoal);
-        LiveReportWriter liveWriter = this.liveWriter;
-        if (liveWriter != null) {
-            liveWriter.emit("goal", liveFields(project), toBuildGoal(completeGoal));
+        LiveReportServer liveServer = this.liveServer;
+        if (liveServer != null) {
+            liveServer.emit("goal", liveFields(project), toBuildGoal(completeGoal));
         }
     }
 
     private void emitStarted(MavenProject project, String goalName, String type, @Nullable String phase,
                              long startedNanos) {
-        LiveReportWriter liveWriter = this.liveWriter;
-        if (liveWriter != null) {
+        LiveReportServer liveServer = this.liveServer;
+        if (liveServer != null) {
             Map<String, Object> fields = liveFields(project);
             fields.put("name", goalName);
             fields.put("type", type);
@@ -314,7 +319,7 @@ public class TimelineHelper {
                 fields.put("phase", phase);
             }
             fields.put("start", fromStartSec(startedNanos));
-            liveWriter.emit("start", fields);
+            liveServer.emit("start", fields);
         }
     }
 
