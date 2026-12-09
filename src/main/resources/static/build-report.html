@@ -249,10 +249,24 @@ function applyView(syncWindow){
   if(syncWindow&&navMove){ suppress=true; navMove(xz.domain()); suppress=false; }
 }
 
+// zoom/pan events (wheel, trackpad, drag, brush) arrive faster than the display refreshes and every
+// redraw touches every visible goal — coalesce them into at most one applyView per animation frame.
+// `current` is updated right away, so the gesture math always sees the latest transform.
+let viewFrame=0, viewSync=false;
+function requestView(syncWindow){
+  viewSync=viewSync||syncWindow;
+  if(viewFrame) return;
+  viewFrame=requestAnimationFrame(()=>{
+    const sync=viewSync;
+    viewFrame=0; viewSync=false;
+    applyView(sync);
+  });
+}
+
 function onZoom(ev){
   if(suppress) return;
   current = ev.transform;
-  applyView(true);
+  requestView(true);
 }
 
 // drive the view from a build-time window (used by the navigator brush)
@@ -260,7 +274,7 @@ function setView(t0,t1){
   const px0=x(t0), px1=x(t1);
   const k=Math.max(K_OUT, Math.min(K_MAX_BRUSH, INNERW/Math.max(1, px1-px0)));
   current=d3.zoomIdentity.translate(clampTx(-k*px0,k,INNERW),0).scale(k);
-  applyView(false);
+  requestView(false);
 }
 
 // pan the shared view by dpx screen pixels (trackpad two-finger horizontal swipe);
@@ -273,7 +287,7 @@ function panBy(dpx){
   const tx=clampTx(current.x-dpx,k,INNERW);
   if(tx===current.x) return;
   current=d3.zoomIdentity.translate(tx,0).scale(k);
-  applyView(true);
+  requestView(true);
 }
 
 function applyZoomBehavior(svg,innerW,innerH){
@@ -314,25 +328,56 @@ function buildGantt(){
   const xAxisG=g.append("g").attr("class","axis").attr("transform",`translate(0,${innerH})`);
   const labels=g.append("g");
   const bars=g.append("g").attr("clip-path","url(#clipG)");
+  // one layer per element kind, so each kind is joined only for the goals that need it
+  // (prepare blocks only when wide enough, labels only when they fit) — keeps the DOM small on big builds
+  const prepLayer=bars.append("g").attr("class","task");
+  const execLayer=bars.append("g").attr("class","task");
+  const textLayer=bars.append("g").attr("class","task");
   // outline drawn around every goal of the hovered goal's module; sits above the
   // bars so its stroke reads clearly, below the crosshair/overlay so it never eats events
   const frame=g.append("g").attr("class","module-frames");
   const defs=svg.append("defs");
   defs.append("clipPath").attr("id","clipG")
     .append("rect").attr("width",innerW).attr("height",innerH);
+  // diagonal hatch tile. the stripes are drawn diagonally into an axis-aligned tile instead of rotating a
+  // vertical stripe via patternTransform: a transformed pattern is much slower to rasterize, which shows with
+  // thousands of hatched bars. "/" stripes (dir=1) or "\" stripes (dir=-1); the corner segments complete the
+  // stripes crossing the tile edges so the tiling is seamless.
+  const HATCH=8;
+  function makeHatch(id,bg,stripe,dir){
+    const p=defs.append("pattern").attr("id",id).attr("patternUnits","userSpaceOnUse")
+      .attr("width",HATCH).attr("height",HATCH);
+    p.append("rect").attr("width",HATCH).attr("height",HATCH).attr("fill",bg);
+    const S=HATCH;
+    p.append("path").attr("stroke",stripe).attr("stroke-width",2.4).attr("stroke-linecap","square")
+      .attr("d",dir>0?`M0,${S}L${S},0M-1,1L1,-1M${S-1},${S+1}L${S+1},${S-1}`
+                     :`M0,0L${S},${S}M-1,${S-1}L1,${S+1}M${S-1},-1L${S+1},1`);
+  }
   // diagonal hatch used to mark the synthetic <prepare> goal (not a real Maven goal)
-  const hatch=defs.append("pattern").attr("id","prepHatch").attr("patternUnits","userSpaceOnUse")
-    .attr("width",6).attr("height",6).attr("patternTransform","rotate(45)");
-  hatch.append("rect").attr("width",6).attr("height",6).attr("fill","#9aa5b1");
-  hatch.append("line").attr("x1",0).attr("y1",0).attr("x2",0).attr("y2",6)
-    .attr("stroke","#cbd2d9").attr("stroke-width",2.4);
+  makeHatch("prepHatch","#9aa5b1","#cbd2d9",1);
   // failed goal: same hatch geometry mirrored, in red — texture + color, and it survives
   // the 1px-wide rect of a goal that failed immediately
-  const failHatch=defs.append("pattern").attr("id","failHatch").attr("patternUnits","userSpaceOnUse")
-    .attr("width",6).attr("height",6).attr("patternTransform","rotate(-45)");
-  failHatch.append("rect").attr("width",6).attr("height",6).attr("fill",FAIL_COLOR);
-  failHatch.append("line").attr("x1",0).attr("y1",0).attr("x2",0).attr("y2",6)
-    .attr("stroke",FAIL_STROKE).attr("stroke-width",2.4);
+  makeHatch("failHatch",FAIL_COLOR,FAIL_STROKE,-1);
+  // the prepare part of a real goal (MojoStarted → mojo execution start) is drawn as its own block in the
+  // goal's color, hatched with a lighter stripe. one pattern per distinct color, created lazily
+  // (bounded: goalColor yields at most |TYPE_HUE|×16 colors + OTHER_COLOR)
+  const goalHatches=new Map();
+  function goalHatch(color){
+    let id=goalHatches.get(color);
+    if(!id){
+      id="goalHatch"+goalHatches.size;
+      goalHatches.set(color,id);
+      makeHatch(id,color,d3.color(color).brighter(0.8).toString(),1);
+    }
+    return `url(#${id})`;
+  }
+  // a goal is split into a hatched prepare block + a solid exec block; failed goals and the synthetic
+  // <prepare> stay a single block (their fill already is a hatch)
+  const isSplit=d=>!d.failed&&!isPrepare(d)&&d.prepareDur>0;
+  const prepEnd=d=>Math.min(d.end,d.start+(d.prepareDur||0));
+  // below this on-screen width a prepare block is not drawn (it would be invisible anyway, but every
+  // pattern-filled rect still costs a rasterization); the exec block then covers the whole goal
+  const MIN_PREP_PX=2;
 
   // static lane backgrounds + labels
   d3.range(N_THREADS).forEach(i=>{
@@ -386,36 +431,57 @@ function buildGantt(){
     grid.call(d3.axisBottom(xz).ticks(10).tickSize(innerH).tickFormat(""))
       .attr("transform",`translate(0,0)`).selectAll("text").remove();
 
-    const sel=bars.selectAll("g.task").data(
-      goals.filter(d=>d.end>=xz.domain()[0]&&d.start<=xz.domain()[1]),
-      d=>d.uid);
-    sel.exit().remove();
-    const ent=sel.enter().append("g").attr("class","task");
-    ent.append("rect");
-    ent.append("text");
-    const merged=ent.merge(sel);
-    merged.select("rect")
-      .attr("x",d=>Math.max(0,xz(d.start)))
-      .attr("y",d=>d.thread*(LANE_H+GAP)+2)
-      // a goal that failed on its first millisecond is still worth a few pixels
-      .attr("width",d=>Math.max(d.failed?4:1,Math.min(innerW,xz(d.end))-Math.max(0,xz(d.start))))
+    const [d0,d1]=xz.domain();
+    const visible=goals.filter(d=>d.end>=d0&&d.start<=d1);
+    const left=d=>Math.max(0,xz(d.start));
+    const y=d=>d.thread*(LANE_H+GAP)+2;
+    // on-screen width of the prepare block, 0 when the goal is not split or the block is too narrow
+    const prepW=d=>{
+      if(!isSplit(d))return 0;
+      const w=Math.min(innerW,xz(prepEnd(d)))-left(d);
+      return w>=MIN_PREP_PX?w:0;
+    };
+    const widths=new Map(visible.map(d=>[d,prepW(d)]));
+
+    // prepare block: [start, start+prepareDur), clipped to the visible window
+    prepLayer.selectAll("rect").data(visible.filter(d=>widths.get(d)>0),d=>d.uid)
+      .join("rect")
+      .attr("x",left)
+      .attr("y",y)
+      .attr("width",d=>widths.get(d))
+      .attr("height",LANE_H-4)
+      .attr("fill",d=>goalHatch(goalColor(d)));
+    // exec block, or the whole goal when its prepare block is not drawn
+    const execStart=d=>widths.get(d)>0?prepEnd(d):d.start;
+    execLayer.selectAll("rect").data(visible,d=>d.uid)
+      .join("rect")
+      .attr("x",d=>Math.max(0,xz(execStart(d))))
+      .attr("y",y)
+      // a goal that failed on its first millisecond is still worth a few pixels; a sub-pixel goal stays 1px
+      // (not needed next to a drawn prepare block)
+      .attr("width",d=>Math.max(d.failed?4:widths.get(d)>0?0:1,Math.min(innerW,xz(d.end))-Math.max(0,xz(execStart(d)))))
       .attr("height",LANE_H-4)
       .attr("fill",d=>d.failed?"url(#failHatch)":isPrepare(d)?"url(#prepHatch)":goalColor(d))
       .attr("stroke",d=>d.failed?FAIL_STROKE:isPrepare(d)?"#7b8794":null)
       .attr("stroke-dasharray",d=>!d.failed&&isPrepare(d)?"2 2":null)
       .attr("stroke-width",d=>d.failed?1.5:isPrepare(d)?1:null);
-    merged.select("text")
-      .attr("x",d=>Math.max(0,xz(d.start))+5)
-      .attr("y",d=>d.thread*(LANE_H+GAP)+LANE_H/2+3.5)
+    // labels: a <text> only for goals whose label fits
+    const label=d=>{const w=Math.min(innerW,xz(d.end))-left(d);
+      // the ✕ marker gets a lower width threshold: a failure must stay recognizable when zoomed out
+      if(w<=46)return d.failed&&w>11?"✕":"";
+      const mark=d.failed?"✕ ":"";
+      const full=w>120?`${mark}${d.module} · ${d.goal}`:mark+d.module;
+      // keep the label inside its own bar: truncate to the pixel width (~5.8px/char at 10px font)
+      const max=Math.floor((w-10)/5.8);
+      return full.length<=max?full:max>1?full.slice(0,max-1)+"…":"";};
+    const labeled=[];
+    visible.forEach(d=>{const t=label(d);if(t)labeled.push({d,t});});
+    textLayer.selectAll("text").data(labeled,l=>l.d.uid)
+      .join("text")
+      .attr("x",l=>left(l.d)+5)
+      .attr("y",l=>l.d.thread*(LANE_H+GAP)+LANE_H/2+3.5)
       // white label reads cleanly on the inverted (darker) hatch
-      .text(d=>{const w=Math.min(innerW,xz(d.end))-Math.max(0,xz(d.start));
-        // the ✕ marker gets a lower width threshold: a failure must stay recognizable when zoomed out
-        if(w<=46)return d.failed&&w>11?"✕":"";
-        const mark=d.failed?"✕ ":"";
-        const full=w>120?`${mark}${d.module} · ${d.goal}`:mark+d.module;
-        // keep the label inside its own bar: truncate to the pixel width (~5.8px/char at 10px font)
-        const max=Math.floor((w-10)/5.8);
-        return full.length<=max?full:max>1?full.slice(0,max-1)+"…":"";});
+      .text(l=>l.t);
     drawFrame();
   }
 
@@ -579,6 +645,10 @@ TYPE_KEYS.forEach(k=>{
   const c=TYPE_HUE[k]!=null?`hsl(${TYPE_HUE[k]} 52% 52%)`:OTHER_COLOR;
   legend.append("span").html(`<i style="background:${c}"></i>${k}`);
 });
+// a goal's own prepare part (before the mojo executes) — same color as the goal, hatched
+legend.append("span").html(
+  `<i style="background:repeating-linear-gradient(45deg,hsl(210 52% 52%) 0 2px,hsl(210 52% 72%) 2px 4px)"></i>`+
+  `goal prepare`);
 // failed goals override the type color — mirror the gantt's red hatch in the swatch
 const failLegend=legend.append("span").style("display","none").html(
   `<i style="background:repeating-linear-gradient(-45deg,${FAIL_COLOR} 0 2px,${FAIL_STROKE} 2px 4px);`+
