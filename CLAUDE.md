@@ -64,7 +64,7 @@ the page falls back to fetching `build-data.json`. The JSON shape is defined by 
 
 **Live mode** (`-DtimelineLive=true`, opt-in): `TimelineLifecycleParticipant.afterSessionStart` starts a
 `LiveReportServer` (plain class, JDK `com.sun.net.httpserver.HttpServer` on the loopback interface, port
-`-DtimelineLivePort`, ephemeral by default; `-DtimelineLiveOpen=true` opens the browser via `BrowserLauncher`). It
+`-DtimelineLivePort`, ephemeral by default; `-DtimelineLiveOpen=true` opens the browser via `BrowserLauncher` and implies `timelineLive`). It
 serves from memory, no files are written: `/` (`build-report.html` with the data placeholder replaced by the `live`
 token), `timeline-metadata.json` (incl. the final report path) and `timeline-events.jsonl` (events `session`,
 `start`, `goal`, `metric`, `end` emitted by `TimelineHelper`/`MetricsCollector`; `Range: bytes=N-` supported), and

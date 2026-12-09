@@ -51,6 +51,7 @@ public class TimelineLifecycleParticipant extends AbstractMavenLifecycleParticip
 
     /**
      * When set to {@code true} (as a system or user property), the live report is opened in the default browser.
+     * Implies {@link #LIVE_PROPERTY}.
      */
     static final String LIVE_OPEN_PROPERTY = "timelineLiveOpen";
 
@@ -84,15 +85,17 @@ public class TimelineLifecycleParticipant extends AbstractMavenLifecycleParticip
         } else {
             logger.info("Starting build timeline metrics gathering");
             boolean trackDocker = !"false".equals(MavenPropertyUtils.getProperty(session, DOCKER_PROPERTY));
+            // timelineLiveOpen implies timelineLive
+            boolean liveOpen = MavenPropertyUtils.isTrue(MavenPropertyUtils.getProperty(session, LIVE_OPEN_PROPERTY));
             LiveReportServer liveServer = null;
-            if (MavenPropertyUtils.isTrue(MavenPropertyUtils.getProperty(session, LIVE_PROPERTY))) {
+            if (liveOpen || MavenPropertyUtils.isTrue(MavenPropertyUtils.getProperty(session, LIVE_PROPERTY))) {
                 liveServer = startLiveServer(session);
             }
             this.timelineHelper.init(trackDocker, liveServer);
             if (liveServer != null) {
                 String url = liveServer.getUrl();
                 logger.info("Live build timeline at {}", url);
-                if (MavenPropertyUtils.isTrue(MavenPropertyUtils.getProperty(session, LIVE_OPEN_PROPERTY))) {
+                if (liveOpen) {
                     BrowserLauncher.open(url);
                 }
             }

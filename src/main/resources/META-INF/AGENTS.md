@@ -47,7 +47,7 @@ The report is written even when the build fails; the failed goal is highlighted 
 | `timelineDocker`     | `true`  | system property, user property (`-D`)                    | `false` disables polling `docker ps` (once per second) for running containers. The docker chart is hidden if no container ran. |
 | `timelineLive`       | `false` | system property, user property (`-D`)                    | `true` serves the build in progress from an embedded `localhost` HTTP server (stopped at the build end).                     |
 | `timelineLivePort`   | `0`     | system property, user property (`-D`)                    | Port of the live server; `0` picks an ephemeral one.                                                                             |
-| `timelineLiveOpen`   | `false` | system property, user property (`-D`)                    | `true` opens the live report in the default browser.                                                                             |
+| `timelineLiveOpen`   | `false` | system property, user property (`-D`)                    | `true` opens the live report in the default browser; implies `timelineLive=true`.                                              |
 
 Boolean values are case-sensitive: only the literal `true` / `false` is recognized. The properties can also be put
 into `.mvn/maven.config`, e.g. `-DtimelineDocker=false`.

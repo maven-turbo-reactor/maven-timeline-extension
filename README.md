@@ -25,8 +25,8 @@ mode below the page only polls the build's own server on `localhost`).
 ### Live (progressive) report
 Run the build with `-DtimelineLive=true` to watch it while it is running. The extension starts a small embedded
 HTTP server (the JDK built-in one, bound to the loopback interface only) and logs its URL at the very beginning of
-the build, e.g. `Live build timeline at http://localhost:52817/`. Add `-DtimelineLiveOpen=true` to open it in the
-default browser automatically, and `-DtimelineLivePort=7337` to use a fixed port instead of an ephemeral one. The
+the build, e.g. `Live build timeline at http://localhost:52817/`. Use `-DtimelineLiveOpen=true` to also open it in
+the default browser automatically (it implies `-DtimelineLive=true`), and `-DtimelineLivePort=7337` to use a fixed port instead of an ephemeral one. The
 timeline grows as the build goes, the running goals pulse. Nothing is written to disk for the live view. When the
 build is over, the regular self-contained `target/timeline/build-report.html` is generated as usual and the server
 is stopped; the open page freezes and shows the path of the final report.
