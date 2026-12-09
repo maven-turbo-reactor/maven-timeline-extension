@@ -36,6 +36,18 @@ class TimelineLifecycleParticipantTest {
     }
 
     @Test
+    public void shouldRenderLiveReport() {
+        String html = TimelineLifecycleParticipant.renderReport(TimelineLifecycleParticipant.LIVE_TOKEN);
+
+        assertTrue(html.contains("<script>" + D3 + "</script>"));
+        assertTrue(html.contains(">live</script>"));
+        assertTrue(html.contains("timeline-events.jsonl"));
+        assertTrue(html.contains("timeline-metadata.json"));
+        assertFalse(html.contains("__TIMELINE_BUILD_DATA__"));
+        assertFalse(html.contains("__TIMELINE_D3_JS__"));
+    }
+
+    @Test
     public void shouldRejectScriptThatBreaksOutOfScriptElement() {
         assertEquals("var a = 1 < 2;", TimelineLifecycleParticipant.requireInlineable("var a = 1 < 2;", "a.js"));
         assertThrows(IllegalStateException.class,

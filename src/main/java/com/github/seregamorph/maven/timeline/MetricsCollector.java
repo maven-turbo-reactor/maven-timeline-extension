@@ -10,6 +10,7 @@ import java.math.RoundingMode;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Consumer;
 import javax.annotation.Nullable;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -39,6 +40,11 @@ public class MetricsCollector {
     private final ResolverIoStats resolverIoStats;
     @Nullable
     private final DockerContainersCollector dockerContainersCollector;
+    /**
+     * Receives every sample right after it is scraped (live report), null if not needed.
+     */
+    @Nullable
+    private final Consumer<BuildData.Metric> listener;
 
     private final long startNanos;
     private final Thread worker;
@@ -53,19 +59,36 @@ public class MetricsCollector {
     // @GuardedBy("metrics")
     private double lastSystemCpuLoad = 0d;
 
+    // number of transfers already accounted in the live resolver rates
+    // @GuardedBy("metrics")
+    private int liveTransfersSeen = 0;
+    // @GuardedBy("metrics")
+    private double liveLastT = 0d;
+
     public MetricsCollector(
         ResolverIoStats resolverIoStats,
         @Nullable DockerContainersCollector dockerContainersCollector,
         long startNanos
     ) {
+        this(resolverIoStats, dockerContainersCollector, null, startNanos);
+    }
+
+    public MetricsCollector(
+        ResolverIoStats resolverIoStats,
+        @Nullable DockerContainersCollector dockerContainersCollector,
+        @Nullable Consumer<BuildData.Metric> listener,
+        long startNanos
+    ) {
         this.startNanos = startNanos;
         this.resolverIoStats = resolverIoStats;
         this.dockerContainersCollector = dockerContainersCollector;
+        this.listener = listener;
         // first metric
         BuildData.Metric firstMetric;
         LOGGER.debug("Scraping first metric");
         synchronized (metrics) {
             firstMetric = scrapeMetrics();
+            notifyListener(firstMetric);
         }
         worker = new Thread(() -> {
             synchronized (metrics) {
@@ -81,6 +104,7 @@ public class MetricsCollector {
                         try {
                             BuildData.Metric metric = scrapeMetrics();
                             metrics.add(metric);
+                            notifyListener(metric);
                         } catch (Throwable e) {
                             LOGGER.warn("Error while adding metric: {}", e.toString());
                         }
@@ -89,7 +113,46 @@ public class MetricsCollector {
                     }
                 }
             }
-        });
+        }, "timeline-metrics");
+        worker.setDaemon(true);
+    }
+
+    /**
+     * Passes the sample to the listener with approximate resolver rates: the transfers completed since the previous
+     * sample, divided by the window. The final report spreads them over the transfer intervals instead (see
+     * {@link #fillResolverRates}), overwriting these values.
+     */
+    private void notifyListener(BuildData.Metric metric) {
+        if (listener == null) {
+            return;
+        }
+        try {
+            double t = metric.getT().doubleValue();
+            double windowSeconds = t - liveLastT;
+            liveLastT = t;
+            List<ResolverIoStats.Transfer> transfers = resolverIoStats.getTransfersSince(liveTransfersSeen);
+            liveTransfersSeen += transfers.size();
+            double downloadBytes = 0d;
+            double uploadBytes = 0d;
+            int downloadOps = 0;
+            int uploadOps = 0;
+            for (ResolverIoStats.Transfer transfer : transfers) {
+                if (transfer.upload) {
+                    uploadBytes += transfer.bytes;
+                    uploadOps++;
+                } else {
+                    downloadBytes += transfer.bytes;
+                    downloadOps++;
+                }
+            }
+            metric.setResolverDownload(megabytesPerSecond(downloadBytes, windowSeconds));
+            metric.setResolverUpload(megabytesPerSecond(uploadBytes, windowSeconds));
+            metric.setResolverDownloadOps(perSecond(downloadOps, windowSeconds));
+            metric.setResolverUploadOps(perSecond(uploadOps, windowSeconds));
+            listener.accept(metric);
+        } catch (RuntimeException e) {
+            LOGGER.debug("Error while publishing metric: {}", e.toString());
+        }
     }
 
     private BuildData.Metric scrapeMetrics() {

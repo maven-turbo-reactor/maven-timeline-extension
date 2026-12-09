@@ -62,5 +62,17 @@ unpacks from the `org.webjars.npm:d3` jar (version `d3.version` in `pom.xml`) to
 the page falls back to fetching `build-data.json`. The JSON shape is defined by `BuildData` (`meta`, `tasks[].goals[]`,
 `metrics[]`) — changes to `BuildData` fields must be mirrored in the page's JS.
 
+**Live mode** (`-DtimelineLive=true`, opt-in): `TimelineLifecycleParticipant.afterSessionStart` starts a
+`LiveReportServer` (plain class, JDK `com.sun.net.httpserver.HttpServer` on the loopback interface, port
+`-DtimelineLivePort`, ephemeral by default; `-DtimelineLiveOpen=true` opens the browser via `BrowserLauncher`). It
+serves from memory, no files are written: `/` (`build-report.html` with the data placeholder replaced by the `live`
+token), `timeline-metadata.json` (incl. the final report path) and `timeline-events.jsonl` (events `session`,
+`start`, `goal`, `metric`, `end` emitted by `TimelineHelper`/`MetricsCollector`; `Range: bytes=N-` supported), and
+rejects foreign `Host` headers. `afterSessionEnd` writes the regular `target/timeline` report, then (in `finally`)
+`LiveReportServer.finish()` appends `end` and stops the server — its dispatcher thread is non-daemon, so it must
+always be stopped. The page freezes on `end` or once the server stops answering, showing the final report path.
+New or changed events must be mirrored in the page JS (`liveEvent`). Live metric samples carry approximate resolver
+rates; the final report recomputes them.
+
 `docs/` is the GitHub Pages site (`index.html` landing page, `build-report.html` sample report, `timeline.png`); it is a
 separately updated copy, not generated from the resource.

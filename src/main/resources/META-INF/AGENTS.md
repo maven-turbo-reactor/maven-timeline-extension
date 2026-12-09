@@ -32,6 +32,10 @@ Register it in `.mvn/extensions.xml` in the root of the project (not in `pom.xml
 - With `timelineJsonReport=true`: `build-report.html` plus a separate `build-data.json`, which the page fetches at
   runtime (so it must be served over HTTP rather than opened via `file://`). The JSON file is the easiest input for
   automated analysis of a build.
+- With `timelineLive=true`: additionally an embedded HTTP server on `localhost` (URL logged at the build start) serves
+  the build in progress from memory: `/` (the page), `timeline-metadata.json` and `timeline-events.jsonl` (one JSON
+  event per line: `session`, `start` of a goal, completed `goal`, sampled `metric`, `end`). The server is stopped
+  when the build is over; nothing is written to disk besides the regular report.
 
 The report is written even when the build fails; the failed goal is highlighted in red.
 
@@ -41,6 +45,9 @@ The report is written even when the build fails; the failed goal is highlighted 
 |----------------------|---------|----------------------------------------------------------|----------------------------------------------------------------------------------------------------------------------------------|
 | `timelineJsonReport` | `false` | system property, user property (`-D`), root project property | `true` emits `build-report.html` + separate `build-data.json` instead of a single self-contained HTML file.                  |
 | `timelineDocker`     | `true`  | system property, user property (`-D`)                    | `false` disables polling `docker ps` (once per second) for running containers. The docker chart is hidden if no container ran. |
+| `timelineLive`       | `false` | system property, user property (`-D`)                    | `true` serves the build in progress from an embedded `localhost` HTTP server (stopped at the build end).                     |
+| `timelineLivePort`   | `0`     | system property, user property (`-D`)                    | Port of the live server; `0` picks an ephemeral one.                                                                             |
+| `timelineLiveOpen`   | `false` | system property, user property (`-D`)                    | `true` opens the live report in the default browser.                                                                             |
 
 Boolean values are case-sensitive: only the literal `true` / `false` is recognized. The properties can also be put
 into `.mvn/maven.config`, e.g. `-DtimelineDocker=false`.

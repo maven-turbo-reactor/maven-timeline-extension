@@ -4,6 +4,7 @@ import java.math.BigDecimal;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -46,6 +47,15 @@ public class TimelineHelper {
     private Map<Integer, Map<GroupArtifactId, ModuleData>> threadModules;
     private Map<GroupArtifactId, ProjectData> projects;
     private MetricsCollector metricsCollector;
+    /**
+     * Writer of the progressive report, null unless enabled with {@code -DtimelineLive=true}.
+     */
+    @Nullable
+    private volatile LiveReportServer liveServer;
+    /**
+     * Artifact ids shared by several modules of the reactor, see {@link #getDuplicateArtifactIds}.
+     */
+    private volatile Set<String> duplicateArtifactIds = Collections.emptySet();
 
     @Inject
     public TimelineHelper(ResolverIoStats resolverIoStats) {
@@ -136,11 +146,24 @@ public class TimelineHelper {
     }
 
     void init(boolean trackDocker) {
+        init(trackDocker, null);
+    }
+
+    void init(boolean trackDocker, @Nullable LiveReportServer liveServer) {
         resolverIoStats.reset();
 
         startNanos = System.nanoTime();
+        LiveReportServer previousLiveServer = this.liveServer;
+        if (previousLiveServer != null && previousLiveServer != liveServer) {
+            // Maven daemon: the previous build did not complete (afterSessionEnd was not called)
+            previousLiveServer.stop();
+        }
+        this.liveServer = liveServer;
+        duplicateArtifactIds = Collections.emptySet();
         DockerContainersCollector dockerContainersCollector = trackDocker ? new DockerContainersCollector() : null;
-        metricsCollector = new MetricsCollector(resolverIoStats, dockerContainersCollector, startNanos);
+        metricsCollector = new MetricsCollector(resolverIoStats, dockerContainersCollector,
+            liveServer == null ? null : metric -> liveServer.emit("metric", Collections.emptyMap(), metric),
+            startNanos);
         // reset state to be maven daemon compatible
         workerThreadCounter = new AtomicInteger();
         // start with 0
@@ -155,13 +178,36 @@ public class TimelineHelper {
         initialized = true;
     }
 
+    @Nullable
+    LiveReportServer getLiveServer() {
+        return liveServer;
+    }
+
+    /**
+     * Called once the reactor is known (before the projects are built).
+     */
+    void onProjectsRead(MavenSession session) {
+        duplicateArtifactIds = getDuplicateArtifactIds(session);
+        LiveReportServer liveServer = this.liveServer;
+        if (liveServer != null) {
+            Map<String, Object> fields = new LinkedHashMap<>();
+            fields.put("modules", session.getProjects().size());
+            fields.put("builder", session.getRequest() == null ? null : session.getRequest().getBuilderId());
+            liveServer.emit("session", fields);
+        }
+    }
+
     void beforeProjectExecution(ProjectExecutionEvent event) {
         metricsCollector.incActiveTasks();
         // initializes the project start time
-        getProjectData(event.getProject());
+        ProjectData projectData = getProjectData(event.getProject());
         // the project may be built by several threads (Maven 4 concurrent builder), so the entry of this one
         // is only a placeholder, it is dropped in complete() if the thread did not execute any goal of the project
         getModuleData(event.getProject());
+        if (liveServer != null) {
+            long prepareStart = Math.max(projectData.startedNanos, lastFinishedNanos.get()[0]);
+            emitStarted(event.getProject(), PREPARE_GOAL, PREPARE_GOAL, null, prepareStart);
+        }
     }
 
     void beforeProjectLifecycleExecution(ProjectExecutionEvent event) {
@@ -191,11 +237,17 @@ public class TimelineHelper {
             // the thread may have been busy with goals of other modules after the project started (Maven 4
             // concurrent builder), the preparation is what is left after them: lanes stay exclusive
             long prepareStart = Math.max(projectData.startedNanos, lastFinishedNanos.get()[0]);
-            moduleData.completeGoals.add(new CompleteGoal(
+            addCompleteGoal(executionEvent.getProject(), moduleData, new CompleteGoal(
                 PREPARE_GOAL, PREPARE_GOAL, null,
                 prepareStart, prepareStart, now, true));
         }
         moduleData.startedGoal = new StartedGoal(startedGoalNanos);
+        if (liveServer != null) {
+            MojoExecution mojoExecution = executionEvent.getMojoExecution();
+            emitStarted(executionEvent.getProject(), goalName(mojoExecution),
+                goalType(MojoUtils.getMojoPhase(mojoExecution)), mojoExecution.getLifecyclePhase(),
+                startedGoalNanos);
+        }
     }
 
     void beforeMojoExecution(MojoExecutionEvent event) {
@@ -213,12 +265,7 @@ public class TimelineHelper {
         ModuleData moduleData = getModuleData(event.getProject());
 
         MojoExecution mojoExecution = event.getMojoExecution();
-        String pluginArtifactId = mojoExecution.getArtifactId();
-        String pluginName = getPluginName(pluginArtifactId);
-        String goal = mojoExecution.getGoal();
-        String executionId = mojoExecution.getExecutionId();
-        String goalName = (pluginName.equals(goal) ? pluginName : pluginName + ":" + goal)
-            + (goal.equals(executionId) ? "" : "@" + executionId);
+        String goalName = goalName(mojoExecution);
         String phase = MojoUtils.getMojoPhase(mojoExecution);
         String type = goalType(phase);
         // may be null if this mojo forked a lifecycle: the nested MojoStarted/MojoSucceeded pair of the
@@ -229,17 +276,76 @@ public class TimelineHelper {
             // hint: mojoExecution.getLifecyclePhase() can be null for CLI executions
             CompleteGoal completeGoal = new CompleteGoal(goalName, type, mojoExecution.getLifecyclePhase(),
                 moduleData.startedGoal.startedNanosGoal, preparedGoalNanos, System.nanoTime(), success);
-            moduleData.completeGoals.add(completeGoal);
+            addCompleteGoal(event.getProject(), moduleData, completeGoal);
             moduleData.startedGoal = null;
             markFinished(getProjectData(event.getProject()), completeGoal.finishedNanos);
         } else if (!success) {
             // there is no measured span to report, yet a failure should never be silently dropped from the
             // timeline: record a zero-length goal at the failure moment, the report renders it as a marker
             long failedNanos = System.nanoTime();
-            moduleData.completeGoals.add(new CompleteGoal(goalName, type, mojoExecution.getLifecyclePhase(),
-                failedNanos, failedNanos, failedNanos, false));
+            addCompleteGoal(event.getProject(), moduleData, new CompleteGoal(goalName, type,
+                mojoExecution.getLifecyclePhase(), failedNanos, failedNanos, failedNanos, false));
             markFinished(getProjectData(event.getProject()), failedNanos);
         }
+    }
+
+    /**
+     * "${pluginName}:${goalName}@${executionId}", the plugin name and the execution id are omitted when redundant
+     */
+    private static String goalName(MojoExecution mojoExecution) {
+        String pluginName = getPluginName(mojoExecution.getArtifactId());
+        String goal = mojoExecution.getGoal();
+        String executionId = mojoExecution.getExecutionId();
+        return (pluginName.equals(goal) ? pluginName : pluginName + ":" + goal)
+            + (goal.equals(executionId) ? "" : "@" + executionId);
+    }
+
+    private void addCompleteGoal(MavenProject project, ModuleData moduleData, CompleteGoal completeGoal) {
+        moduleData.completeGoals.add(completeGoal);
+        LiveReportServer liveServer = this.liveServer;
+        if (liveServer != null) {
+            liveServer.emit("goal", liveFields(project), toBuildGoal(completeGoal));
+        }
+    }
+
+    private void emitStarted(MavenProject project, String goalName, String type, @Nullable String phase,
+                             long startedNanos) {
+        LiveReportServer liveServer = this.liveServer;
+        if (liveServer != null) {
+            Map<String, Object> fields = liveFields(project);
+            fields.put("name", goalName);
+            fields.put("type", type);
+            if (phase != null) {
+                fields.put("phase", phase);
+            }
+            fields.put("start", fromStartSec(startedNanos));
+            liveServer.emit("start", fields);
+        }
+    }
+
+    private Map<String, Object> liveFields(MavenProject project) {
+        Map<String, Object> fields = new LinkedHashMap<>();
+        fields.put("module", moduleName(groupArtifactId(project), duplicateArtifactIds));
+        fields.put("thread", currentWorkerThreadId.get());
+        return fields;
+    }
+
+    private static String moduleName(GroupArtifactId groupArtifactId, Set<String> duplicateArtifactIds) {
+        return duplicateArtifactIds.contains(groupArtifactId.artifactId()) ?
+            groupArtifactId.toString() : groupArtifactId.artifactId();
+    }
+
+    private BuildData.Goal toBuildGoal(CompleteGoal completeGoal) {
+        return new BuildData.Goal(
+            completeGoal.name,
+            completeGoal.type,
+            completeGoal.phase,
+            fromStartSec(completeGoal.startedNanos),
+            fromStartSec(completeGoal.finishedNanos),
+            TimeFormatUtils.nanosToSeconds(completeGoal.preparedNanos - completeGoal.startedNanos),
+            TimeFormatUtils.nanosToSeconds(completeGoal.finishedNanos - completeGoal.preparedNanos),
+            !completeGoal.success
+        );
     }
 
     private void markFinished(ProjectData projectData, long nanos) {
@@ -308,7 +414,7 @@ public class TimelineHelper {
             // failed): the whole project span is the preparation, shown as the synthetic goal as well
             long prepareStart = Math.max(projectData.startedNanos, lastFinishedNanos.get()[0]);
             if (prepareStart < now) {
-                getModuleData(event.getProject()).completeGoals.add(new CompleteGoal(
+                addCompleteGoal(event.getProject(), getModuleData(event.getProject()), new CompleteGoal(
                     PREPARE_GOAL, PREPARE_GOAL, null,
                     prepareStart, prepareStart, now, true));
                 markFinished(projectData, now);
@@ -342,8 +448,8 @@ public class TimelineHelper {
         Duration totalSerialTime = Duration.ZERO;
         Set<String> duplicateArtifactIds = getDuplicateArtifactIds(session);
         // modules having no goals at all (are still shown, on the thread which started them)
-        Set<GroupArtifactId> singleEntryProjects = new java.util.HashSet<>();
-        Set<GroupArtifactId> projectsWithGoals = new java.util.HashSet<>();
+        Set<GroupArtifactId> singleEntryProjects = new HashSet<>();
+        Set<GroupArtifactId> projectsWithGoals = new HashSet<>();
         synchronized (threadModules) {
             for (Map<GroupArtifactId, ModuleData> modules : threadModules.values()) {
                 for (Map.Entry<GroupArtifactId, ModuleData> e : modules.entrySet()) {
@@ -372,19 +478,9 @@ public class TimelineHelper {
                     }
                     totalSerialTime = totalSerialTime.plus(
                         Duration.ofNanos(completeGoal.finishedNanos - completeGoal.startedNanos));
-                    goals.add(new BuildData.Goal(
-                        completeGoal.name,
-                        completeGoal.type,
-                        completeGoal.phase,
-                        fromStartSec(completeGoal.startedNanos),
-                        fromStartSec(completeGoal.finishedNanos),
-                        TimeFormatUtils.nanosToSeconds(completeGoal.preparedNanos - completeGoal.startedNanos),
-                        TimeFormatUtils.nanosToSeconds(completeGoal.finishedNanos - completeGoal.preparedNanos),
-                        !completeGoal.success
-                    ));
+                    goals.add(toBuildGoal(completeGoal));
                 }
-                String moduleName = duplicateArtifactIds.contains(groupArtifactId.artifactId()) ?
-                    groupArtifactId.toString() : groupArtifactId.artifactId();
+                String moduleName = moduleName(groupArtifactId, duplicateArtifactIds);
                 ProjectData projectData = projects.get(groupArtifactId);
                 long startedNanos = projectData == null ? startNanos : projectData.startedNanos;
                 long finishedModuleNanos = projectData == null || projectData.finishedNanos == 0L ?
