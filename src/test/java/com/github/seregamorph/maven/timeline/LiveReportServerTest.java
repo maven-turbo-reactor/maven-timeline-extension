@@ -99,6 +99,32 @@ class LiveReportServerTest {
         assertThrows(IOException.class, () -> new Socket("127.0.0.1", port).close());
     }
 
+    @Test
+    public void shouldNotWaitOnFinishWithoutPoller() {
+        server.emit("session", Collections.singletonMap("modules", 1));
+        long start = System.currentTimeMillis();
+        server.finish(new BigDecimal("2.5"));
+        assertTrue(System.currentTimeMillis() - start < 1000L);
+    }
+
+    @Test
+    public void shouldServeTailBeforeStoppingOnFinish() throws Exception {
+        server.emit("session", Collections.singletonMap("modules", 1));
+        String first = get(LiveReportServer.EVENTS_PATH, null).body;
+        // the last goal completes and the build ends between two polls of the page
+        server.emit("goal", Collections.singletonMap("name", "last"));
+        Thread finisher = new Thread(() -> server.finish(new BigDecimal("2.5")));
+        finisher.start();
+        Thread.sleep(200L);
+        assertTrue(finisher.isAlive());
+
+        Response tail = get(LiveReportServer.EVENTS_PATH, "bytes=" + first.length() + "-");
+        assertEquals(206, tail.status);
+        assertEquals("{\"e\":\"goal\",\"name\":\"last\"}\n{\"e\":\"end\",\"t\":2.5}\n", tail.body);
+        finisher.join(2000L);
+        assertFalse(finisher.isAlive());
+    }
+
     // HttpURLConnection does not allow to override the Host header
     private int rawStatus(String method, String host) throws IOException {
         try (Socket socket = new Socket("127.0.0.1", server.getPort())) {

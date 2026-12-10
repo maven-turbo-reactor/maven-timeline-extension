@@ -95,6 +95,7 @@
   /* live (progressive) mode: running goals pulse, the header carries a LIVE badge */
   @keyframes pulse { 0%,100% { opacity: 1; } 50% { opacity: .45; } }
   .task rect.active { animation: pulse 1.2s ease-in-out infinite; stroke: #1f2933; stroke-width: 1.5; }
+  .live-frozen .task rect.active { animation: none; }
   .live-badge { display: inline-flex; align-items: center; gap: 6px; color: #d23f3f; font-size: 11px;
     font-weight: 700; letter-spacing: .06em; }
   .live-badge i { width: 8px; height: 8px; border-radius: 50%; background: #d23f3f;
@@ -1104,10 +1105,11 @@ async function startLive(){
     if(!live.ended&&!live.stopped) return;
     timers.concat(stopWhenEnded).forEach(clearInterval);
     if(!live.ended){
-      // no "end" event seen: the running goals stay as they were last seen
+      // no "end" event seen: the running goals stay as they were last seen (cut at the last known
+      // time, no longer pulsing) rather than vanishing
       live.endT=live.lastT;
-      live.active.clear();
     }
+    d3.select("body").classed("live-frozen",true);
     liveRender(true);
     d3.select("#liveBadge").style("display","none");
     d3.select("#headline").text((live.ended?`Build finished in ${fmtTime(T1)}`:"Live build timeline stopped")+

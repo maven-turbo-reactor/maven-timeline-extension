@@ -44,11 +44,20 @@ public class LiveReportServer {
     // the server is reachable only via the loopback interface; the Host check also defeats DNS rebinding
     private static final Pattern ALLOWED_HOST = Pattern.compile("(localhost|127\\.0\\.0\\.1|\\[::1])(:\\d+)?");
 
+    // the page polls every second: wait a bit longer than that for its last poll when the build is over
+    private static final long FINISH_DRAIN_TIMEOUT_MS = 3000L;
+    // a page which has not polled for that long is considered gone (not waited for)
+    private static final long ACTIVE_POLLER_MS = 5000L;
+
     private final byte[] liveHtml;
     private final byte[] metadata;
 
     // @GuardedBy("this")
     private final ByteArrayOutputStream events = new ByteArrayOutputStream();
+    // @GuardedBy("this") size of the event log already sent by an events response
+    private long eventsServedBytes;
+    // @GuardedBy("this") time of the latest events request, 0 if none
+    private long lastEventsPollMs;
 
     @Nullable
     private HttpServer server;
@@ -134,7 +143,30 @@ public class LiveReportServer {
             fields.put("t", t);
             emit("end", fields);
         }
+        awaitDrained(FINISH_DRAIN_TIMEOUT_MS);
         stop();
+    }
+
+    /**
+     * Gives a polling page the chance to fetch the tail of the event log (the last goals and the {@code end} event)
+     * before the server is stopped, otherwise the page would freeze on a stale state. Returns immediately if no page
+     * is polling (none ever did or the last poll is too old, e.g. the tab was closed).
+     */
+    synchronized void awaitDrained(long timeoutMs) {
+        long deadline = System.currentTimeMillis() + timeoutMs;
+        while (server != null && eventsServedBytes < events.size()
+            && lastEventsPollMs != 0L && System.currentTimeMillis() - lastEventsPollMs < ACTIVE_POLLER_MS) {
+            long remaining = deadline - System.currentTimeMillis();
+            if (remaining <= 0L) {
+                return;
+            }
+            try {
+                wait(remaining);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return;
+            }
+        }
     }
 
     /**
@@ -186,6 +218,7 @@ public class LiveReportServer {
         byte[] all;
         synchronized (this) {
             all = events.toByteArray();
+            lastEventsPollMs = System.currentTimeMillis();
         }
         String contentType = "application/x-ndjson; charset=utf-8";
         exchange.getResponseHeaders().set("Accept-Ranges", "bytes");
@@ -208,6 +241,12 @@ public class LiveReportServer {
             }
         } else {
             send(exchange, 200, contentType, all);
+        }
+        // only once the response is written: finish() stops the server as soon as the log is drained, which would
+        // abort a response still in flight
+        synchronized (this) {
+            eventsServedBytes = Math.max(eventsServedBytes, all.length);
+            notifyAll();
         }
     }
 

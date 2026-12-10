@@ -130,7 +130,7 @@ public class TimelineLifecycleParticipant extends AbstractMavenLifecycleParticip
             writeReport(session, buildData);
         } finally {
             if (liveServer != null) {
-                // signals the end to the live page (if it polls in time) and stops the server
+                // signals the end to the live page (waiting briefly for its last poll) and stops the server
                 liveServer.finish(duration);
             }
         }

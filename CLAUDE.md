@@ -69,8 +69,10 @@ serves from memory, no files are written: `/` (`build-report.html` with the data
 token), `timeline-metadata.json` (incl. the final report path) and `timeline-events.jsonl` (events `session`,
 `start`, `goal`, `metric`, `end` emitted by `TimelineHelper`/`MetricsCollector`; `Range: bytes=N-` supported), and
 rejects foreign `Host` headers. `afterSessionEnd` writes the regular `target/timeline` report, then (in `finally`)
-`LiveReportServer.finish()` appends `end` and stops the server — its dispatcher thread is non-daemon, so it must
-always be stopped. The page freezes on `end` or once the server stops answering, showing the final report path.
+`LiveReportServer.finish()` appends `end`, waits (up to 3 s, only if a page is actively polling) until the event log
+has been fully served, and stops the server — its dispatcher thread is non-daemon, so it must
+always be stopped. The page freezes on `end` or once the server stops answering (running goals are then kept, cut at the last known
+time), showing the final report path.
 New or changed events must be mirrored in the page JS (`liveEvent`). Live metric samples carry approximate resolver
 rates (trailing 1 s window); the final report recomputes them (transfers spread over their intervals, then averaged
 over a centered 1 s window, `MetricsCollector.RESOLVER_WINDOW_SECONDS`).
