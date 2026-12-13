@@ -88,6 +88,13 @@ public class TimelineHelper {
          */
         private final AtomicBoolean prepareAdded = new AtomicBoolean();
 
+        /**
+         * Set by the thread that emits the live start event of the synthetic {@link #PREPARE_GOAL}. The project
+         * execution may be entered more than once (e.g. by the half-life builder, which builds the main and the test
+         * part of a module on different threads), while there is a single {@link #PREPARE_GOAL} per project.
+         */
+        private final AtomicBoolean prepareStartEmitted = new AtomicBoolean();
+
         private volatile long finishedNanos;
 
         /**
@@ -204,7 +211,10 @@ public class TimelineHelper {
         // the project may be built by several threads (Maven 4 concurrent builder), so the entry of this one
         // is only a placeholder, it is dropped in complete() if the thread did not execute any goal of the project
         getModuleData(event.getProject());
-        if (liveServer != null) {
+        // a repeated project execution (half-life builder) gets no <prepare> of its own: it would never be completed
+        // (the final report shows the wait for the previous part as the prepare part of its first goal)
+        if (liveServer != null && !projectData.prepareAdded.get()
+            && projectData.prepareStartEmitted.compareAndSet(false, true)) {
             long prepareStart = Math.max(projectData.startedNanos, lastFinishedNanos.get()[0]);
             emitStarted(event.getProject(), PREPARE_GOAL, PREPARE_GOAL, null, prepareStart);
         }

@@ -937,6 +937,9 @@ function liveEvent(ev){
       // a module runs one goal at a time on a thread: a new start supersedes the previous one there
       // (e.g. the enclosing goal of a forked lifecycle, or the synthetic <prepare>)
       for(const [k,a] of live.active) if(a.module===ev.module&&a.thread===ev.thread) live.active.delete(k);
+      // the synthetic <prepare> ends with the first goal of the module, whatever thread runs it (a project
+      // execution may be entered on several threads, e.g. by the half-life builder)
+      if(ev.name!=="<prepare>") live.active.delete(ev.module+"|<prepare>");
       live.active.set(ev.module+"|"+ev.name,{uid:"a"+(live.seq++), module:ev.module, thread:ev.thread,
         goal:ev.name, type:ev.type, phase:ev.phase, start:+ev.start, end:+ev.start, active:true});
       live.threads=Math.max(live.threads,ev.thread+1);
