@@ -153,10 +153,10 @@ public class TimelineHelper {
     }
 
     void init(boolean trackDocker) {
-        init(trackDocker, null);
+        init(trackDocker, false, null);
     }
 
-    void init(boolean trackDocker, @Nullable LiveReportServer liveServer) {
+    void init(boolean trackDocker, boolean trackDiskIo, @Nullable LiveReportServer liveServer) {
         resolverIoStats.reset();
 
         startNanos = System.nanoTime();
@@ -168,7 +168,8 @@ public class TimelineHelper {
         this.liveServer = liveServer;
         duplicateArtifactIds = Collections.emptySet();
         DockerContainersCollector dockerContainersCollector = trackDocker ? new DockerContainersCollector() : null;
-        metricsCollector = new MetricsCollector(resolverIoStats, dockerContainersCollector,
+        DiskIoCollector diskIoCollector = trackDiskIo ? DiskIoCollector.create() : null;
+        metricsCollector = new MetricsCollector(resolverIoStats, dockerContainersCollector, diskIoCollector,
             liveServer == null ? null : metric -> liveServer.emit("metric", Collections.emptyMap(), metric),
             startNanos);
         // reset state to be maven daemon compatible
@@ -180,6 +181,9 @@ public class TimelineHelper {
         projects = new ConcurrentHashMap<>();
         if (dockerContainersCollector != null) {
             dockerContainersCollector.start();
+        }
+        if (diskIoCollector != null) {
+            diskIoCollector.start();
         }
         metricsCollector.start();
         initialized = true;

@@ -10,6 +10,11 @@ the timeline (and pinned on the navigator), so a failed build report shows at a 
 If `docker` CLI is available, the report also shows the number of running docker containers (total and the ones created
 by [Testcontainers](https://testcontainers.com/)); the chart is hidden if no container was running during the build.
 Disable docker tracking with `-DtimelineDocker=false`.
+Run the build with `-DtimelineDiskIo=true` to also chart the disk I/O (read/write MB/s and op/s). It is system-wide,
+so it includes forked JVMs (tests, compilers) as well as anything else running on the machine. It is read from
+`/proc/diskstats` on Linux (or the cgroup `io.stat` inside a container) and `ioreg` on macOS; other OSes are not
+supported. Most reads are served from the page cache on a warm machine, and writes show up when they are flushed to
+disk, so the chart shows what the disk actually did, not the file reads and writes made by the build.
 
 The sample interactive report [preview](https://maven-turbo-reactor.github.io/maven-timeline-extension/build-report.html):
 <img src="docs/timeline.png" alt="Timeline" width="700"/>

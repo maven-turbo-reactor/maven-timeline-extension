@@ -131,6 +131,7 @@
   <div class="panel" id="dockerPanel" style="display:none"><div class="panel-title">Docker containers (total / Testcontainers)</div><div id="docker"></div></div>
   <div class="panel"><div class="panel-title">Heap memory (used / committed / GC triggered)</div><div id="heap"></div></div>
   <div class="panel"><div class="panel-title">Resolver I/O (MB/s / op/s — files downloaded / uploaded)</div><div id="resolverIo"></div><div id="resolverOps"></div></div>
+  <div class="panel" id="diskPanel" style="display:none"><div class="panel-title">Disk I/O, system-wide (MB/s / op/s — read / written)</div><div id="diskIo"></div><div id="diskOps"></div></div>
   <div class="panel">
     <div class="panel-head">
       <span class="panel-title">Slowest goals — total time by goal name</span>
@@ -831,6 +832,9 @@ d3.select("#moduleSummary").on("click",ev=>{
 /* ====================== build & wire ====================== */
 const hasDockerData=()=>(d3.max(metrics,m=>m.dockerContainers||0)||0)>0;
 let dockerShown=false;
+// the fields are absent unless disk I/O was tracked (-DtimelineDiskIo=true) on a supported OS
+const hasDiskData=()=>metrics.some(m=>m.diskRead!=null);
+let diskShown=false;
 function buildAll(){
   charts.length=0; current=d3.zoomIdentity; xz=x; navMove=null; navDraw=null;
   charts.push(buildGantt());
@@ -855,6 +859,16 @@ function buildAll(){
   charts.push(buildMetric("resolverOps",{height:64,unit:" op/s",fmtY:v=>(+v).toFixed(1).replace(/\.0$/,""),series:[
     {key:"resolverDownloadOps",label:"download",color:"#1d6b4e",fill:"#2f8f6b",fillOpacity:0.5},
     {key:"resolverUploadOps",label:"upload",color:"#7e4a98",fill:"#9a68b3",fillOpacity:0.5}]}));
+  const hasDisk=diskShown=hasDiskData();
+  d3.select("#diskPanel").style("display",hasDisk?null:"none");
+  if(hasDisk){
+    charts.push(buildMetric("diskIo",{height:64,unit:" MB/s",fmtY:v=>(+v).toFixed(1).replace(/\.0$/,""),series:[
+      {key:"diskRead",label:"read",color:"#3d6fa8",fill:"#6b97c9",fillOpacity:0.4},
+      {key:"diskWrite",label:"write",color:"#c0772f",fill:"#e0a060",fillOpacity:0.4}]}));
+    charts.push(buildMetric("diskOps",{height:64,unit:" op/s",fmtY:v=>(+v).toFixed(1).replace(/\.0$/,""),series:[
+      {key:"diskReadOps",label:"read",color:"#244d7e",fill:"#3d6fa8",fillOpacity:0.5},
+      {key:"diskWriteOps",label:"write",color:"#94551a",fill:"#c0772f",fillOpacity:0.5}]}));
+  }
   charts.push(buildMetric("cpu",{height:64,unit:"%",yMax:100,series:[
     {key:"systemCpu",label:"system",color:"#a0863a",fill:"#d8b85a",fillOpacity:0.35},
     {key:"processCpu",label:"process",color:"#444b53",fill:"#6b7480",fillOpacity:0.5}]}));
@@ -992,8 +1006,8 @@ function liveRender(structural){
     computeModuleSummary(); renderModuleSummary();
     const failed=live.done.filter(d=>d.failed);
     failLegend.style("display",failed.length?null:"none");
-    if(Math.max(1,live.threads)!==N_THREADS||hasDockerData()!==dockerShown){
-      // a new lane (or the docker chart appears): rebuild the charts, keeping the visible window
+    if(Math.max(1,live.threads)!==N_THREADS||hasDockerData()!==dockerShown||hasDiskData()!==diskShown){
+      // a new lane (or the docker / disk chart appears): rebuild the charts, keeping the visible window
       const dom=current.k>1?xz.domain():null;
       N_THREADS=Math.max(1,live.threads);
       x.domain([T0,T1]);

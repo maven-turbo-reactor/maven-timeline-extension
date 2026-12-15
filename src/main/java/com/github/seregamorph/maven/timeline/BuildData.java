@@ -254,6 +254,15 @@ public final class BuildData {
         private Integer dockerContainers;
         @Nullable
         private Integer testcontainersContainers;
+        // disk read/write MB/s and op/s, null unless disk I/O is tracked (-DtimelineDiskIo=true)
+        @Nullable
+        private BigDecimal diskRead;
+        @Nullable
+        private BigDecimal diskWrite;
+        @Nullable
+        private BigDecimal diskReadOps;
+        @Nullable
+        private BigDecimal diskWriteOps;
 
         @JsonCreator
         public Metric(
@@ -380,6 +389,45 @@ public final class BuildData {
         public void setDockerContainers(@Nullable Integer dockerContainers, @Nullable Integer testcontainersContainers) {
             this.dockerContainers = dockerContainers;
             this.testcontainersContainers = testcontainersContainers;
+        }
+
+        /**
+         * Omitted when disk I/O is not tracked (opt-in) or not supported on the OS.
+         */
+        @Nullable
+        @JsonInclude(JsonInclude.Include.NON_NULL)
+        public BigDecimal getDiskRead() {
+            return diskRead;
+        }
+
+        @Nullable
+        @JsonInclude(JsonInclude.Include.NON_NULL)
+        public BigDecimal getDiskWrite() {
+            return diskWrite;
+        }
+
+        @Nullable
+        @JsonInclude(JsonInclude.Include.NON_NULL)
+        public BigDecimal getDiskReadOps() {
+            return diskReadOps;
+        }
+
+        @Nullable
+        @JsonInclude(JsonInclude.Include.NON_NULL)
+        public BigDecimal getDiskWriteOps() {
+            return diskWriteOps;
+        }
+
+        public void setDiskIo(
+            @Nullable BigDecimal diskRead,
+            @Nullable BigDecimal diskWrite,
+            @Nullable BigDecimal diskReadOps,
+            @Nullable BigDecimal diskWriteOps
+        ) {
+            this.diskRead = diskRead;
+            this.diskWrite = diskWrite;
+            this.diskReadOps = diskReadOps;
+            this.diskWriteOps = diskWriteOps;
         }
     }
 
