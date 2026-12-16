@@ -6,6 +6,7 @@ import javax.inject.Named;
 import javax.inject.Singleton;
 import org.apache.maven.eventspy.EventSpy;
 import org.apache.maven.execution.ExecutionEvent;
+import org.codehaus.plexus.PlexusContainer;
 import org.eclipse.aether.RepositoryEvent;
 import org.eclipse.aether.artifact.Artifact;
 import org.eclipse.aether.metadata.Metadata;
@@ -26,10 +27,12 @@ import org.eclipse.aether.repository.ArtifactRepository;
 public class TimelineEventSpy implements EventSpy {
 
     private final TimelineHelper timelineHelper;
+    private final PlexusContainer container;
 
     @Inject
-    public TimelineEventSpy(TimelineHelper timelineHelper) {
+    public TimelineEventSpy(TimelineHelper timelineHelper, PlexusContainer container) {
         this.timelineHelper = timelineHelper;
+        this.container = container;
     }
 
     @Override
@@ -42,6 +45,13 @@ public class TimelineEventSpy implements EventSpy {
         if (event instanceof ExecutionEvent) {
             ExecutionEvent executionEvent = (ExecutionEvent) event;
             switch (executionEvent.getType()) {
+                case SessionStarted:
+                    // fired on the main thread after the lifecycle participants, before the projects are built
+                    if (timelineHelper.isInitialized() && timelineHelper.isGoalsProgressTracked()) {
+                        timelineHelper.onSessionStarted(executionEvent.getSession(),
+                            ExecutionPlanEstimator.estimate(container, executionEvent.getSession()));
+                    }
+                    break;
                 case MojoStarted:
                     timelineHelper.onMojoStarted(executionEvent);
                     break;

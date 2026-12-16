@@ -56,6 +56,11 @@ public class TimelineHelper {
      * Artifact ids shared by several modules of the reactor, see {@link #getDuplicateArtifactIds}.
      */
     private volatile Set<String> duplicateArtifactIds = Collections.emptySet();
+    /**
+     * Estimate of the total number of goals for the progress bar of the live report, null unless it is enabled.
+     */
+    @Nullable
+    private volatile GoalsProgress goalsProgress;
 
     @Inject
     public TimelineHelper(ResolverIoStats resolverIoStats) {
@@ -167,6 +172,8 @@ public class TimelineHelper {
         }
         this.liveServer = liveServer;
         duplicateArtifactIds = Collections.emptySet();
+        goalsProgress = liveServer == null ? null
+            : new GoalsProgress(total -> liveServer.emit("plan", Collections.singletonMap("total", total)));
         DockerContainersCollector dockerContainersCollector = trackDocker ? new DockerContainersCollector() : null;
         DiskIoCollector diskIoCollector = trackDiskIo ? DiskIoCollector.create() : null;
         metricsCollector = new MetricsCollector(resolverIoStats, dockerContainersCollector, diskIoCollector,
@@ -206,6 +213,36 @@ public class TimelineHelper {
             fields.put("builder", session.getRequest() == null ? null : session.getRequest().getBuilderId());
             liveServer.emit("session", fields);
         }
+        GoalsProgress goalsProgress = this.goalsProgress;
+        if (goalsProgress != null) {
+            // the upfront plan (if any) comes with the session start
+            goalsProgress.reset(groupArtifactIds(session), null);
+        }
+    }
+
+    /**
+     * Whether {@link #onSessionStarted} needs the upfront execution plan estimate.
+     */
+    boolean isGoalsProgressTracked() {
+        return goalsProgress != null;
+    }
+
+    /**
+     * Called when the session starts, right before the projects are built (after all the lifecycle participants).
+     *
+     * @param plannedGoals upfront estimate of the goals per module, null if not known
+     */
+    void onSessionStarted(MavenSession session, @Nullable Map<GroupArtifactId, Integer> plannedGoals) {
+        GoalsProgress goalsProgress = this.goalsProgress;
+        if (goalsProgress != null) {
+            goalsProgress.reset(groupArtifactIds(session), plannedGoals);
+        }
+    }
+
+    private static List<GroupArtifactId> groupArtifactIds(MavenSession session) {
+        return session.getProjects().stream()
+            .map(TimelineHelper::groupArtifactId)
+            .collect(Collectors.toList());
     }
 
     void beforeProjectExecution(ProjectExecutionEvent event) {
@@ -227,6 +264,11 @@ public class TimelineHelper {
     void beforeProjectLifecycleExecution(ProjectExecutionEvent event) {
         // duration between beforeProjectExecution and beforeProjectLifecycleExecution is a preparation phase,
         // before any plugin goal is executed
+        GoalsProgress goalsProgress = this.goalsProgress;
+        List<MojoExecution> executionPlan = event.getExecutionPlan();
+        if (goalsProgress != null && executionPlan != null) {
+            goalsProgress.onLifecycleStart(groupArtifactId(event.getProject()), executionPlan.size());
+        }
     }
 
     void onMojoStarted(ExecutionEvent executionEvent) {
@@ -319,6 +361,10 @@ public class TimelineHelper {
         LiveReportServer liveServer = this.liveServer;
         if (liveServer != null) {
             liveServer.emit("goal", liveFields(project), toBuildGoal(completeGoal));
+        }
+        GoalsProgress goalsProgress = this.goalsProgress;
+        if (goalsProgress != null && !PREPARE_GOAL.equals(completeGoal.name)) {
+            goalsProgress.onGoal(groupArtifactId(project));
         }
     }
 
@@ -435,6 +481,10 @@ public class TimelineHelper {
             }
         }
         projectData.finishedNanos = now;
+        GoalsProgress goalsProgress = this.goalsProgress;
+        if (goalsProgress != null) {
+            goalsProgress.onComplete(groupArtifactId(event.getProject()));
+        }
     }
 
     private ProjectData getProjectData(MavenProject project) {

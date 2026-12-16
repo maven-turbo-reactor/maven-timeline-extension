@@ -34,7 +34,7 @@ Register it in `.mvn/extensions.xml` in the root of the project (not in `pom.xml
   automated analysis of a build.
 - With `timelineLive=true`: additionally an embedded HTTP server on `localhost` (URL logged at the build start) serves
   the build in progress from memory: `/` (the page), `timeline-metadata.json` and `timeline-events.jsonl` (one JSON
-  event per line: `session`, `start` of a goal, completed `goal`, sampled `metric`, `end`). The server is stopped
+  event per line: `session`, `start` of a goal, completed `goal`, sampled `metric`, `plan` with the estimated total goals, `end`). The server is stopped
   when the build is over; nothing is written to disk besides the regular report.
 
 The report is written even when the build fails; the failed goal is highlighted in red.
