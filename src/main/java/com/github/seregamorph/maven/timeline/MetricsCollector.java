@@ -47,6 +47,8 @@ public class MetricsCollector {
     private final ResolverIoStats resolverIoStats;
     @Nullable
     private final DockerContainersCollector dockerContainersCollector;
+    @Nullable
+    private final DiskIoCollector diskIoCollector;
     /**
      * Receives every sample right after it is scraped (live report), null if not needed.
      */
@@ -80,18 +82,20 @@ public class MetricsCollector {
         @Nullable DockerContainersCollector dockerContainersCollector,
         long startNanos
     ) {
-        this(resolverIoStats, dockerContainersCollector, null, startNanos);
+        this(resolverIoStats, dockerContainersCollector, null, null, startNanos);
     }
 
     public MetricsCollector(
         ResolverIoStats resolverIoStats,
         @Nullable DockerContainersCollector dockerContainersCollector,
+        @Nullable DiskIoCollector diskIoCollector,
         @Nullable Consumer<BuildData.Metric> listener,
         long startNanos
     ) {
         this.startNanos = startNanos;
         this.resolverIoStats = resolverIoStats;
         this.dockerContainersCollector = dockerContainersCollector;
+        this.diskIoCollector = diskIoCollector;
         this.listener = listener;
         // first metric
         BuildData.Metric firstMetric;
@@ -175,10 +179,103 @@ public class MetricsCollector {
             metric.setResolverUpload(megabytesPerSecond(sum[2], sum[0]));
             metric.setResolverDownloadOps(perSecond(sum[3], sum[0]));
             metric.setResolverUploadOps(perSecond(sum[4], sum[0]));
+            setLiveDiskIo(metric);
             listener.accept(metric);
         } catch (RuntimeException e) {
             LOGGER.debug("Error while publishing metric: {}", e.toString());
         }
+    }
+
+    /**
+     * Approximate live disk I/O rates: the counter deltas over the trailing {@link #RESOLVER_WINDOW_SECONDS} window
+     * of disk samples. Left absent until there are two samples. The final report recomputes them (see
+     * {@link #fillDiskIo}).
+     */
+    private void setLiveDiskIo(BuildData.Metric metric) {
+        if (diskIoCollector == null) {
+            return;
+        }
+        DiskIoCollector.Sample[] trailing = diskIoCollector.getTrailingSamples(
+            (long) (RESOLVER_WINDOW_SECONDS * 1_000_000_000L));
+        if (trailing == null) {
+            return;
+        }
+        double seconds = (trailing[1].nanos - trailing[0].nanos) / 1e9d;
+        DiskIoCollector.Counters from = trailing[0].counters;
+        DiskIoCollector.Counters to = trailing[1].counters;
+        metric.setDiskIo(
+            megabytesPerSecond(delta(from.readBytes, to.readBytes), seconds),
+            megabytesPerSecond(delta(from.writeBytes, to.writeBytes), seconds),
+            perSecond(delta(from.readOps, to.readOps), seconds),
+            perSecond(delta(from.writeOps, to.writeOps), seconds));
+    }
+
+    /**
+     * Counters may go down, e.g. if a disk (image) is detached.
+     */
+    private static long delta(long from, long to) {
+        return Math.max(0L, to - from);
+    }
+
+    /**
+     * Fills the disk read/write MB/s and op/s of each metric sample from the cumulative disk counter samples taken
+     * at {@code sampleTimes} (seconds since build start, ascending). The counter delta between two consecutive disk
+     * samples is spread uniformly over their interval (the disk is polled at its own pace, up to once a second), then
+     * averaged over a centered {@link #RESOLVER_WINDOW_SECONDS} window like the resolver rates. Left absent with fewer
+     * than two disk samples (not tracked or the counters are not available).
+     */
+    static void fillDiskIo(List<BuildData.Metric> metrics, double[] sampleTimes, DiskIoCollector.Counters[] counters) {
+        int n = metrics.size();
+        if (sampleTimes.length < 2 || n == 0) {
+            return;
+        }
+        double[] times = new double[n];
+        for (int i = 0; i < n; i++) {
+            times[i] = metrics.get(i).getT().doubleValue();
+        }
+        double[] readBytes = new double[n];
+        double[] writeBytes = new double[n];
+        double[] readOps = new double[n];
+        double[] writeOps = new double[n];
+        for (int k = 1; k < sampleTimes.length; k++) {
+            double start = sampleTimes[k - 1];
+            double finish = sampleTimes[k];
+            DiskIoCollector.Counters from = counters[k - 1];
+            DiskIoCollector.Counters to = counters[k];
+            distribute(times, readBytes, start, finish, delta(from.readBytes, to.readBytes));
+            distribute(times, writeBytes, start, finish, delta(from.writeBytes, to.writeBytes));
+            distribute(times, readOps, start, finish, delta(from.readOps, to.readOps));
+            distribute(times, writeOps, start, finish, delta(from.writeOps, to.writeOps));
+        }
+        double[] readRates = centeredRates(times, readBytes, RESOLVER_WINDOW_SECONDS);
+        double[] writeRates = centeredRates(times, writeBytes, RESOLVER_WINDOW_SECONDS);
+        double[] readOpsRates = centeredRates(times, readOps, RESOLVER_WINDOW_SECONDS);
+        double[] writeOpsRates = centeredRates(times, writeOps, RESOLVER_WINDOW_SECONDS);
+        for (int i = 0; i < n; i++) {
+            // the rates are already per second
+            metrics.get(i).setDiskIo(
+                megabytesPerSecond(readRates[i], 1d),
+                megabytesPerSecond(writeRates[i], 1d),
+                perSecond(readOpsRates[i], 1d),
+                perSecond(writeOpsRates[i], 1d));
+        }
+    }
+
+    private void fillDiskIo(List<BuildData.Metric> metrics) {
+        if (diskIoCollector == null) {
+            return;
+        }
+        diskIoCollector.stop();
+        List<DiskIoCollector.Sample> samples = diskIoCollector.getSamples();
+        double[] sampleTimes = new double[samples.size()];
+        DiskIoCollector.Counters[] counters = new DiskIoCollector.Counters[samples.size()];
+        for (int k = 0; k < samples.size(); k++) {
+            sampleTimes[k] = (samples.get(k).nanos - startNanos) / 1e9d;
+            counters[k] = samples.get(k).counters;
+        }
+        // live values are overwritten, or cleared if the counters turned out not to be available
+        metrics.forEach(metric -> metric.setDiskIo(null, null, null, null));
+        fillDiskIo(metrics, sampleTimes, counters);
     }
 
     private BuildData.Metric scrapeMetrics() {
@@ -254,6 +351,8 @@ public class MetricsCollector {
                 dockerContainersCollector.stop();
             }
             fillDockerContainers(result);
+
+            fillDiskIo(result);
 
             metrics.notify();
             return result;

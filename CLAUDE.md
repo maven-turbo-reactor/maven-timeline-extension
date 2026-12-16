@@ -43,6 +43,11 @@ All components are JSR-330 beans discovered by Sisu. **Any new `@Named` componen
   thread; `MetricsCollector` reads its latest snapshot into `Metric.dockerContainers`/`testcontainersContainers`
   (nulled out when no container was seen, so the report hides the chart). Testcontainers ones are matched by the
   `org.testcontainers*` label keys (Ryuk included). Opt out with `-DtimelineDocker=false`.
+- `DiskIoCollector` (plain class, opt-in via `-DtimelineDiskIo=true`) — samples cumulative system-wide disk counters on
+  its own daemon thread (Linux: `/proc/diskstats` physical disks, or cgroup v2 `io.stat` when in a cgroup namespace;
+  macOS: `ioreg -c IOBlockStorageDriver`, once a second). `MetricsCollector.fillDiskIo` spreads the counter deltas
+  over the sample windows into `Metric.diskRead/diskWrite/diskReadOps/diskWriteOps` (null when not tracked, so the
+  report hides the chart).
 
 Key details in `TimelineHelper`:
 - Worker thread ids are assigned lazily via a `ThreadLocal` counter; state is reset in `init()` so the extension

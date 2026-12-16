@@ -131,6 +131,7 @@
   <div class="panel" id="dockerPanel" style="display:none"><div class="panel-title">Docker containers (total / Testcontainers)</div><div id="docker"></div></div>
   <div class="panel"><div class="panel-title">Heap memory (used / committed / GC triggered)</div><div id="heap"></div></div>
   <div class="panel"><div class="panel-title">Resolver I/O (MB/s / op/s — files downloaded / uploaded)</div><div id="resolverIo"></div><div id="resolverOps"></div></div>
+  <div class="panel" id="diskPanel" style="display:none"><div class="panel-title">Disk I/O, system-wide (MB/s / op/s — read ▲ / written ▼)</div><div id="diskIo"></div><div id="diskOps"></div></div>
   <div class="panel">
     <div class="panel-head">
       <span class="panel-title">Slowest goals — total time by goal name</span>
@@ -547,15 +548,22 @@ function buildMetric(id,opts){
   const y=d3.scaleLinear().range([innerH,0]);
   const yGrid=g.append("g").attr("class","grid");
   const yAxis=g.append("g").attr("class","axis");
+  // series with down:true are mirrored below a zero baseline (Activity Monitor style, e.g. reads up / writes
+  // down); both halves share one magnitude scale so they stay comparable
+  const mirrored=opts.series.some(s=>s.down);
+  const zeroLine=mirrored?g.append("line").attr("class","zero-line").attr("x1",0).attr("x2",innerW)
+    .attr("stroke","#9aa5b1").attr("stroke-width",1):null;
   // recomputed on every draw, as the live report keeps appending samples
   let yMaxDrawn=null;
   function drawY(){
     const yMax=opts.yMax ?? ((d3.max(opts.series.flatMap(s=>metrics.map(m=>val(m,s.key))))||0)*1.1||1);
     if(yMax===yMaxDrawn) return;
     yMaxDrawn=yMax;
-    y.domain([0,yMax]).nice();
-    yGrid.call(d3.axisLeft(y).ticks(2).tickSize(-innerW).tickFormat("")).select(".domain").remove();
-    yAxis.call(d3.axisLeft(y).ticks(2).tickFormat(v=>(opts.fmtY?opts.fmtY(v):v)+(opts.unit||"")));
+    y.domain([mirrored?-yMax:0,yMax]).nice();
+    const ticks=mirrored?3:2;
+    yGrid.call(d3.axisLeft(y).ticks(ticks).tickSize(-innerW).tickFormat("")).select(".domain").remove();
+    yAxis.call(d3.axisLeft(y).ticks(ticks).tickFormat(v=>{v=Math.abs(v);return (opts.fmtY?opts.fmtY(v):v)+(opts.unit||"");}));
+    if(zeroLine) zeroLine.attr("y1",y(0)).attr("y2",y(0));
   }
   const xAxisG=g.append("g").attr("class","axis").attr("transform",`translate(0,${innerH})`);
 
@@ -575,7 +583,8 @@ function buildMetric(id,opts){
     drawY();
     xAxisG.call(d3.axisBottom(xz).ticks(10).tickFormat(fmtAxisZoomed()));
     opts.series.forEach((s,i)=>{
-      const area=d3.area().curve(d3.curveMonotoneX).x(m=>xz(m.t)).y0(innerH).y1(m=>y(val(m,s.key)));
+      const area=d3.area().curve(d3.curveMonotoneX).x(m=>xz(m.t))
+        .y0(mirrored?y(0):innerH).y1(m=>y(s.down?-val(m,s.key):val(m,s.key)));
       paths[i].attr("d",area(metrics));
     });
     if(opts.gcMarkers){
@@ -594,7 +603,7 @@ function buildMetric(id,opts){
       if(!metrics.length) return;
       const m=metrics[Math.max(0,Math.min(metrics.length-1,bisect(metrics,tVal)))];
       let rows=`<b>t = ${fmtTime(m.t)}</b>`;
-      opts.series.forEach(s=>rows+=`<br><span class="row">${s.label}: <b>${(opts.fmtY?opts.fmtY(val(m,s.key)):Math.round(val(m,s.key)))}${opts.unit||""}</b></span>`);
+      opts.series.forEach(s=>rows+=`<br><span class="row">${s.down?"▼ ":mirrored?"▲ ":""}${s.label}: <b>${(opts.fmtY?opts.fmtY(val(m,s.key)):Math.round(val(m,s.key)))}${opts.unit||""}</b></span>`);
       if(m.gc&&opts.gcMarkers)rows+=`<br><span class="row" style="color:#ffd479">⟳ GC pause</span>`;
       showTip(rows,ev);
     })
@@ -831,6 +840,9 @@ d3.select("#moduleSummary").on("click",ev=>{
 /* ====================== build & wire ====================== */
 const hasDockerData=()=>(d3.max(metrics,m=>m.dockerContainers||0)||0)>0;
 let dockerShown=false;
+// the fields are absent unless disk I/O was tracked (-DtimelineDiskIo=true) on a supported OS
+const hasDiskData=()=>metrics.some(m=>m.diskRead!=null);
+let diskShown=false;
 function buildAll(){
   charts.length=0; current=d3.zoomIdentity; xz=x; navMove=null; navDraw=null;
   charts.push(buildGantt());
@@ -855,6 +867,17 @@ function buildAll(){
   charts.push(buildMetric("resolverOps",{height:64,unit:" op/s",fmtY:v=>(+v).toFixed(1).replace(/\.0$/,""),series:[
     {key:"resolverDownloadOps",label:"download",color:"#1d6b4e",fill:"#2f8f6b",fillOpacity:0.5},
     {key:"resolverUploadOps",label:"upload",color:"#7e4a98",fill:"#9a68b3",fillOpacity:0.5}]}));
+  const hasDisk=diskShown=hasDiskData();
+  d3.select("#diskPanel").style("display",hasDisk?null:"none");
+  if(hasDisk){
+    // reads above the baseline, writes mirrored below it (like macOS Activity Monitor)
+    charts.push(buildMetric("diskIo",{height:84,unit:" MB/s",fmtY:v=>(+v).toFixed(1).replace(/\.0$/,""),series:[
+      {key:"diskRead",label:"read",color:"#3b8fd9",fill:"#5aa7ea",fillOpacity:0.45},
+      {key:"diskWrite",label:"write",color:"#d9473b",fill:"#e8665a",fillOpacity:0.45,down:true}]}));
+    charts.push(buildMetric("diskOps",{height:84,unit:" op/s",fmtY:v=>(+v).toFixed(1).replace(/\.0$/,""),series:[
+      {key:"diskReadOps",label:"read",color:"#2a6fae",fill:"#3b8fd9",fillOpacity:0.5},
+      {key:"diskWriteOps",label:"write",color:"#ad3328",fill:"#d9473b",fillOpacity:0.5,down:true}]}));
+  }
   charts.push(buildMetric("cpu",{height:64,unit:"%",yMax:100,series:[
     {key:"systemCpu",label:"system",color:"#a0863a",fill:"#d8b85a",fillOpacity:0.35},
     {key:"processCpu",label:"process",color:"#444b53",fill:"#6b7480",fillOpacity:0.5}]}));
@@ -992,8 +1015,8 @@ function liveRender(structural){
     computeModuleSummary(); renderModuleSummary();
     const failed=live.done.filter(d=>d.failed);
     failLegend.style("display",failed.length?null:"none");
-    if(Math.max(1,live.threads)!==N_THREADS||hasDockerData()!==dockerShown){
-      // a new lane (or the docker chart appears): rebuild the charts, keeping the visible window
+    if(Math.max(1,live.threads)!==N_THREADS||hasDockerData()!==dockerShown||hasDiskData()!==diskShown){
+      // a new lane (or the docker / disk chart appears): rebuild the charts, keeping the visible window
       const dom=current.k>1?xz.domain():null;
       N_THREADS=Math.max(1,live.threads);
       x.domain([T0,T1]);

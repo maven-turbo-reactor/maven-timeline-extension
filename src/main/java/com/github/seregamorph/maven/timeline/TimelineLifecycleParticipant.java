@@ -38,6 +38,13 @@ public class TimelineLifecycleParticipant extends AbstractMavenLifecycleParticip
     static final String DOCKER_PROPERTY = "timelineDocker";
 
     /**
+     * When set to {@code true} (as a system or user property), the system-wide disk I/O (read/write MB/s and op/s
+     * of the physical disks) is tracked. Supported on Linux ({@code /proc/diskstats}, or the cgroup {@code io.stat}
+     * within a container) and macOS ({@code ioreg}). Disabled by default.
+     */
+    static final String DISK_IO_PROPERTY = "timelineDiskIo";
+
+    /**
      * When set to {@code true} (as a system or user property), the build can be watched while it is running: an
      * embedded HTTP server on the loopback interface serves the live report, which polls the build events. The
      * server is stopped when the build is over; the regular report is generated as usual.
@@ -85,13 +92,14 @@ public class TimelineLifecycleParticipant extends AbstractMavenLifecycleParticip
         } else {
             logger.info("Starting build timeline metrics gathering");
             boolean trackDocker = !"false".equals(MavenPropertyUtils.getProperty(session, DOCKER_PROPERTY));
+            boolean trackDiskIo = MavenPropertyUtils.isTrue(MavenPropertyUtils.getProperty(session, DISK_IO_PROPERTY));
             // timelineLiveOpen implies timelineLive
             boolean liveOpen = MavenPropertyUtils.isTrue(MavenPropertyUtils.getProperty(session, LIVE_OPEN_PROPERTY));
             LiveReportServer liveServer = null;
             if (liveOpen || MavenPropertyUtils.isTrue(MavenPropertyUtils.getProperty(session, LIVE_PROPERTY))) {
                 liveServer = startLiveServer(session);
             }
-            this.timelineHelper.init(trackDocker, liveServer);
+            this.timelineHelper.init(trackDocker, trackDiskIo, liveServer);
             if (liveServer != null) {
                 String url = liveServer.getUrl();
                 logger.info("Live build timeline at {}", url);

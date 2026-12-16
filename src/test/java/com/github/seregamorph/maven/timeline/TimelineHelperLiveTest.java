@@ -47,7 +47,7 @@ class TimelineHelperLiveTest {
         };
 
         TimelineHelper helper = new TimelineHelper(new ResolverIoStats());
-        helper.init(false, liveServer);
+        helper.init(false, false, liveServer);
 
         MavenProject project = new MavenProject();
         project.setGroupId("g");

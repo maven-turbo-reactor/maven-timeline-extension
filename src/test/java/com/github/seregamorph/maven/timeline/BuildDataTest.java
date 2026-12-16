@@ -26,6 +26,21 @@ class BuildDataTest {
         assertTrue(tracked.contains("\"testcontainersContainers\" : 2"));
     }
 
+    @Test
+    public void shouldSerializeDiskIoOnlyWhenTracked() {
+        assertFalse(serializeMetric(null, null).contains("\"disk"));
+        BuildData.Metric metric = new BuildData.Metric(new BigDecimal("1.0"), 1, BigDecimal.TEN, BigDecimal.TEN,
+            false, BigDecimal.ONE, BigDecimal.ONE, 10, 5, BigDecimal.ZERO, BigDecimal.ZERO,
+            BigDecimal.ZERO, BigDecimal.ZERO, null, null);
+        metric.setDiskIo(new BigDecimal("1.500"), new BigDecimal("2.000"), new BigDecimal("10.00"),
+            new BigDecimal("20.00"));
+        String tracked = new String(JsonSerializers.serialize(metric), StandardCharsets.UTF_8);
+        assertTrue(tracked.contains("\"diskRead\" : 1.500"));
+        assertTrue(tracked.contains("\"diskWrite\" : 2.000"));
+        assertTrue(tracked.contains("\"diskReadOps\" : 10.00"));
+        assertTrue(tracked.contains("\"diskWriteOps\" : 20.00"));
+    }
+
     private static String serializeMetric(Integer dockerContainers, Integer testcontainersContainers) {
         BuildData.Metric metric = new BuildData.Metric(new BigDecimal("1.0"), 1, BigDecimal.TEN, BigDecimal.TEN,
             false, BigDecimal.ONE, BigDecimal.ONE, 10, 5, BigDecimal.ZERO, BigDecimal.ZERO,
