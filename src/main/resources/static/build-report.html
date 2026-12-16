@@ -102,6 +102,20 @@
     animation: pulse 1.2s ease-in-out infinite; }
   .live-badge.stale { color: var(--muted); }
   .live-badge.stale i { background: var(--muted); animation: none; }
+  /* live progress bar (Gradle-like): goals done of the estimated total, green, red once a goal failed */
+  .live-progress { display: inline-flex; align-items: center; gap: 7px; align-self: center;
+    font-size: 12px; font-weight: 600; font-variant-numeric: tabular-nums; color: var(--ink); }
+  .live-progress .track { position: relative; width: 160px; height: 10px; border-radius: 3px; overflow: hidden;
+    background: #e3e7ec; box-shadow: inset 0 0 0 1px rgba(16,24,40,.06); }
+  .live-progress .fill { position: absolute; left: 0; top: 0; bottom: 0; width: 0; background: #3bb143;
+    transition: width .4s ease-out; }
+  .live-progress.failed .fill { background: var(--fail); }
+  .live-progress.failed { color: var(--fail-ink); }
+  /* no estimate yet: a sliding stripe */
+  @keyframes indeterminate { 0% { left: -30%; } 100% { left: 100%; } }
+  .live-progress.indeterminate .fill { width: 30% !important; animation: indeterminate 1.4s linear infinite; transition: none; }
+  .live-frozen .live-progress.indeterminate .fill { animation: none; width: 0 !important; }
+  .live-progress .count { color: var(--muted); font-weight: 400; }
   .report-foot { text-align: center; color: var(--muted); font-size: 11px; padding: 8px 0 4px; }
   .report-foot a { color: var(--muted); text-decoration: none; }
   .report-foot a:hover { color: var(--accent); text-decoration: underline; }
@@ -112,6 +126,7 @@
   <header class="report-head">
     <span class="live-badge" id="liveBadge" style="display:none"><i></i>LIVE</span>
     <h1 id="headline">Build timeline</h1>
+    <span class="live-progress" id="liveProgress" style="display:none"><span class="track"><span class="fill"></span></span><span class="pct"></span><span class="count"></span></span>
     <span class="sub" id="subline"></span>
   </header>
   <div class="toolbar">
@@ -943,12 +958,13 @@ function ingest(data){
    final report file. */
 const LIVE_POLL_MS=1000, LIVE_TICK_MS=250, LIVE_STALE_MS=15000;
 const live={meta:null, offset:0, tail:new Uint8Array(0), done:[], active:new Map(), seq:0,
-  modules:null, builder:null, lastT:0, lastDataAt:Date.now(), threads:0, metaChecked:0};
+  modules:null, builder:null, lastT:0, lastDataAt:Date.now(), threads:0, metaChecked:0, planTotal:null, shownPct:0};
 const liveNow=()=>live.endT!=null?live.endT:Math.max(live.lastT,(Date.now()-live.meta.startEpochMs)/1000);
 
 function liveReset(meta){
   live.meta=meta; live.offset=0; live.tail=new Uint8Array(0); live.done=[]; live.active.clear();
   live.modules=null; live.builder=meta.builder; live.ended=false; live.stopped=false; live.endT=null; live.lastT=0; live.threads=0; live.lastDataAt=Date.now();
+  live.planTotal=null; live.shownPct=0;
   metrics=[]; goals=[]; N_THREADS=0;
 }
 
@@ -956,6 +972,8 @@ function liveEvent(ev){
   if(ev.t!=null) live.lastT=Math.max(live.lastT,+ev.t);
   switch(ev.e){
     case "session": live.modules=ev.modules; if(ev.builder) live.builder=ev.builder; break;
+    // estimated total number of goals (excluding <prepare>), re-sent whenever the estimate changes
+    case "plan": if(ev.total>=0) live.planTotal=+ev.total; break;
     case "start":{
       // a module runs one goal at a time on a thread: a new start supersedes the previous one there
       // (e.g. the enclosing goal of a forked lifecycle, or the synthetic <prepare>)
@@ -1031,10 +1049,35 @@ function liveRender(structural){
   liveHeader();
 }
 
+// Gradle-like progress: goals done of the estimated total. The estimate is corrected while the build
+// goes (forked lifecycles, plans altered by extensions), so the bar is kept fail-safe here: the total
+// is at least done + running, the bar never goes backwards and stays below 100% until a successful end.
+function liveProgress(running){
+  const failed=live.done.some(d=>d.failed);
+  const el=d3.select("#liveProgress").style("display",null).classed("failed",failed);
+  const done=totalGoals;
+  if(live.planTotal==null&&!live.ended){
+    el.classed("indeterminate",true);
+    el.select(".pct").text("");
+    el.select(".count").text(`${done} goals`).attr("title",null);
+    return;
+  }
+  el.classed("indeterminate",false);
+  const total=Math.max(live.planTotal||0,done+running,1);
+  let pct=live.ended&&!failed?100:Math.min(99,Math.floor(done*100/total));
+  pct=Math.max(pct,live.shownPct);
+  live.shownPct=pct;
+  el.select(".fill").style("width",pct+"%");
+  el.select(".pct").text(pct+"%");
+  el.select(".count").text(live.ended?`${done} goals`:`${done} / ~${total} goals`)
+    .attr("title",live.ended?null:"The total is an estimate, updated as the build goes");
+}
+
 function liveHeader(){
   const stale=Date.now()-live.lastDataAt>LIVE_STALE_MS;
   d3.select("#liveBadge").style("display",null).classed("stale",stale);
   const running=Array.from(live.active.values()).filter(a=>!isPrepare(a)).length;
+  liveProgress(running);
   d3.select("#headline").text(`Build in progress · ${fmtTime(T1)} · ${totalGoals} goals done`+
     (live.modules!=null?` in ${live.modules} modules`:"")+` · ${running} running`);
   const failed=live.done.filter(d=>d.failed);
