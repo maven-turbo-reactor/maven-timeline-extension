@@ -49,3 +49,5 @@ the default browser automatically (it implies `-DtimelineLive=true`), and `-Dtim
 timeline grows as the build goes, the running goals pulse. Nothing is written to disk for the live view. When the
 build is over, the regular self-contained `target/timeline/build-report.html` is generated as usual and the server
 is stopped; the open page freezes and shows the path of the final report.
+See the live report [demo](https://maven-turbo-reactor.github.io/maven-timeline-extension/build-report-live.html)
+(a replay of a recorded build).
