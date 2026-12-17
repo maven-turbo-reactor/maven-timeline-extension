@@ -1,0 +1,13 @@
+global:
+  scrape_interval: 15s
+
+storage:
+  tsdb:
+    # the samples of a build are pushed at its end, so accept (older) out-of-order ones as well
+    out_of_order_time_window: 7d
+
+otlp:
+  # keep the metric names as sent (no unit/type suffixes, no escaping changes)
+  translation_strategy: NoTranslation
+
+scrape_configs: []

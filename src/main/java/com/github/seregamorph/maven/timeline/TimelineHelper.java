@@ -37,6 +37,7 @@ public class TimelineHelper {
 
     private boolean initialized;
     private long startNanos;
+    private volatile long startEpochMillis;
     private AtomicInteger workerThreadCounter;
     private ThreadLocal<Integer> currentWorkerThreadId;
     /**
@@ -165,6 +166,7 @@ public class TimelineHelper {
         resolverIoStats.reset();
 
         startNanos = System.nanoTime();
+        startEpochMillis = System.currentTimeMillis();
         LiveReportServer previousLiveServer = this.liveServer;
         if (previousLiveServer != null && previousLiveServer != liveServer) {
             // Maven daemon: the previous build did not complete (afterSessionEnd was not called)
@@ -194,6 +196,13 @@ public class TimelineHelper {
         }
         metricsCollector.start();
         initialized = true;
+    }
+
+    /**
+     * Wall-clock time of the build start (the origin of the relative times in {@link BuildData}).
+     */
+    long getStartEpochMillis() {
+        return startEpochMillis;
     }
 
     @Nullable

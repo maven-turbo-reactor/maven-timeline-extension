@@ -62,6 +62,12 @@ public class TimelineLifecycleParticipant extends AbstractMavenLifecycleParticip
      */
     static final String LIVE_OPEN_PROPERTY = "timelineLiveOpen";
 
+    /**
+     * EXPERIMENTAL: base URL of a Prometheus server (system or user property, e.g. {@code http://localhost:9090})
+     * to push the complete build data to via its OTLP receiver, see {@link PrometheusExporter}.
+     */
+    static final String PROMETHEUS_URL_PROPERTY = "timelinePrometheusUrl";
+
     private static final String REPORT_TEMPLATE = "static/build-report.html";
     private static final String D3_SCRIPT = "static/d3.min.js";
 
@@ -136,6 +142,7 @@ public class TimelineLifecycleParticipant extends AbstractMavenLifecycleParticip
             BuildData buildData = timelineHelper.complete(session);
             duration = buildData.getMeta().getDuration();
             writeReport(session, buildData);
+            exportToPrometheus(session, buildData);
         } finally {
             if (liveServer != null) {
                 // signals the end to the live page (waiting briefly for its last poll) and stops the server
@@ -163,6 +170,24 @@ public class TimelineLifecycleParticipant extends AbstractMavenLifecycleParticip
             MoreFileUtils.write(buildReportHtmlFile, renderReport(json).getBytes(StandardCharsets.UTF_8));
         }
         logger.info("Build timeline report generated at {}", buildReportHtmlFile);
+    }
+
+    private void exportToPrometheus(MavenSession session, BuildData buildData) {
+        String prometheusUrl = MavenPropertyUtils.getProperty(session, PROMETHEUS_URL_PROPERTY);
+        if (prometheusUrl == null || prometheusUrl.trim().isEmpty()) {
+            return;
+        }
+        long startEpochMillis = timelineHelper.getStartEpochMillis();
+        String buildId = PrometheusExporter.newBuildId(startEpochMillis);
+        String project = session.getTopLevelProject() == null ? null : session.getTopLevelProject().getArtifactId();
+        try {
+            int dataPoints = new PrometheusExporter(prometheusUrl.trim())
+                .export(buildData, buildId, startEpochMillis, project);
+            logger.info("Build timeline exported to Prometheus {} as build_id={} ({} data points)",
+                prometheusUrl, buildId, dataPoints);
+        } catch (IOException | RuntimeException e) {
+            logger.warn("Failed to export the build timeline to Prometheus {}: {}", prometheusUrl, e.toString());
+        }
     }
 
     @Nullable

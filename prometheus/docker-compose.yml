@@ -1,0 +1,19 @@
+# Local Prometheus for the experimental timeline export (-DtimelinePrometheusUrl=http://localhost:9090)
+#   docker compose -f prometheus/docker-compose.yml up -d
+services:
+  prometheus:
+    image: prom/prometheus:v3.8.1
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --storage.tsdb.retention.time=90d
+      # the extension pushes the whole build (samples with their own timestamps) at the end via OTLP/HTTP
+      - --web.enable-otlp-receiver
+    ports:
+      - "9090:9090"
+    volumes:
+      - ./prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - prometheus-data:/prometheus
+
+volumes:
+  prometheus-data:
