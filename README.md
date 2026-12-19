@@ -31,7 +31,7 @@ To set up the extension add to `.mvn/extensions.xml` in the root of the project
         <!-- https://github.com/maven-turbo-reactor/maven-timeline-extension -->
         <groupId>com.github.seregamorph</groupId>
         <artifactId>maven-timeline-extension</artifactId>
-        <version>1.2</version>
+        <version>1.3</version>
     </extension>
 </extensions>
 ```
@@ -41,7 +41,7 @@ All collected data stays local. The extension does not send any telemetry or bui
 only writes the report files under `target/timeline/`, and the report itself makes no network requests (in the live
 mode below the page only polls the build's own server on `localhost`).
 
-### Live (progressive) report (since version 1.2)
+### Live (progressive) report
 Run the build with `-DtimelineLive=true` to watch it while it is running. The extension starts a small embedded
 HTTP server (the JDK built-in one, bound to the loopback interface only) and logs its URL at the very beginning of
 the build, e.g. `Live build timeline at http://localhost:52817/`. Use `-DtimelineLiveOpen=true` to also open it in
